@@ -1,0 +1,6 @@
+{
+  "name": "PDF AI Assistant",
+  "description": "AI-Powered PDF Question Answering System using Retrieval-Augmented Generation (RAG), page-level vector search, and Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
