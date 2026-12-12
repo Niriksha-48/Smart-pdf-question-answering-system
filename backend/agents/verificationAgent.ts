@@ -1,6 +1,7 @@
 import { Type } from '@google/genai';
 import { generateTextWithFallback, getGeminiClient, isGeminiConfigured } from '../services/gemini.js';
 import {
+  CodingFinding,
   InternetResearchFinding,
   MathFinding,
   PdfFinding,
@@ -18,7 +19,6 @@ function sanitizeUrlsAgainstRetrievedSources(
 ): { cleanedText: string; removedCount: number } {
   let removedCount = 0;
 
-  // Replace markdown links [label](url) whose url is not in allowedUrls
   let cleaned = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_full, label: string, url: string) => {
     const trimmed = url.replace(/[.,;!?]+$/, '');
     if (allowedUrls.has(trimmed) || allowedUrls.has(url)) {
@@ -28,7 +28,6 @@ function sanitizeUrlsAgainstRetrievedSources(
     return `${label} (external link unverified)`;
   });
 
-  // Neutralize bare URLs not enclosed in markdown parens and not in allowedUrls
   cleaned = cleaned.replace(/(^|[\s(])(https?:\/\/[^\s)<>]+)/gi, (full, prefix: string, url: string) => {
     const trimmed = url.replace(/[.,;!?]+$/, '');
     if (allowedUrls.has(trimmed) || allowedUrls.has(url)) {
@@ -42,9 +41,9 @@ function sanitizeUrlsAgainstRetrievedSources(
 }
 
 /**
- * Agent 6: Verification Agent
- * Audits factual accuracy, deterministic math calculations, visual interpretations,
- * source grounding, and citation safety.
+ * Agent 9: Verification Agent
+ * Audits factual accuracy, deterministic/symbolic math calculations, coding correctness,
+ * visual interpretations, PDF grounding, and external URL safety.
  */
 export async function runVerificationAgent(params: {
   question: string;
@@ -53,6 +52,7 @@ export async function runVerificationAgent(params: {
   visionFinding: VisionFinding;
   mathFinding: MathFinding;
   internetFinding: InternetResearchFinding;
+  codingFinding?: CodingFinding;
   hasUploadedImages?: boolean;
   isSimpleQuestion?: boolean;
   lengthConstraint?: string;
@@ -65,6 +65,7 @@ export async function runVerificationAgent(params: {
     visionFinding,
     mathFinding,
     internetFinding,
+    codingFinding,
     hasUploadedImages = false,
     isSimpleQuestion = false,
     lengthConstraint,
@@ -104,7 +105,7 @@ export async function runVerificationAgent(params: {
 
   const deterministicChecks =
     mathFinding.computedChecks.length > 0
-      ? `DETERMINISTIC COMPUTED VALUES:\n${mathFinding.computedChecks
+      ? `DETERMINISTIC & SYMBOLIC MATH VALUES:\n${mathFinding.computedChecks
           .map((c) => `${c.expression} = ${c.result}`)
           .join('\n')}`
       : '';
@@ -114,8 +115,8 @@ export async function runVerificationAgent(params: {
   try {
     const response = await generateTextWithFallback(
       ai,
-      `You are Agent 6 (Verification Agent).
-Audit the DRAFT ANSWER for factual accuracy, source grounding, deterministic math consistency, and contradictions.
+      `You are Agent 9 (Verification Agent).
+Audit the DRAFT ANSWER for factual accuracy, deterministic/symbolic math consistency, code correctness, source grounding, and contradictions.
 
 USER QUESTION:
 ${question}
@@ -133,20 +134,24 @@ ${visionFinding.visualsFound ? JSON.stringify(visionFinding.items.slice(0, 3)) :
 RETRIEVED MATH EVIDENCE:
 ${deterministicChecks ? `${deterministicChecks}\n` : ''}${mathFinding.hasMath ? mathFinding.markdownSummary.slice(0, 1200) : 'None.'}
 
+RETRIEVED CODING CONTEXT:
+${codingFinding?.executed ? `Language: ${codingFinding.language} | Task: ${codingFinding.taskType} | Notes: ${codingFinding.debuggingNotes.join('; ')}` : 'None.'}
+
 RETRIEVED LIVE WEB EVIDENCE:
 ${internetFinding.available ? `${internetFinding.researchSummary.slice(0, 1200)}\n${webEvidence}` : 'Not used.'}
 
 Tasks:
-1. Verify any numerical results against DETERMINISTIC COMPUTED VALUES and math derivations. Fix arithmetic discrepancies if any exist.
-2. Check if claims contradict retrieved PDF passages, visual evidence, or live web sources.
-3. Ensure uncertainty is stated honestly when evidence is absent.
-4. Preserve natural conversational prose and the user's requested style/length${
+1. Verify any numerical or symbolic results against DETERMINISTIC & SYMBOLIC MATH VALUES. Fix any arithmetic/algebra/calculus discrepancy immediately.
+2. If code is present, verify syntax, variable/import consistency, and edge cases.
+3. Check if claims contradict retrieved PDF passages, visual evidence, or live web sources.
+4. Ensure uncertainty is stated honestly when evidence is missing.
+5. Preserve natural conversational prose and the user's requested style/length${
         lengthConstraint ? ` ("${lengthConstraint}")` : ''
       }.${
         isSimpleQuestion
           ? ' Because the user asked a simple direct question, keep any correctedAnswer concise (1-3 sentences, no headings or bullet lists).'
           : ''
-      } Set needsCorrection=true ONLY if there is an actual factual error, math discrepancy, fabricated reference, or misleading claim.`,
+      } Set needsCorrection=true ONLY if there is an actual factual error, math discrepancy, code bug, fabricated reference, or misleading claim.`,
       {
         responseMimeType: 'application/json',
         responseSchema: {
@@ -178,7 +183,7 @@ Tasks:
     if (
       parsed.needsCorrection &&
       typeof parsed.correctedAnswer === 'string' &&
-      parsed.correctedAnswer.trim().length > 40
+      parsed.correctedAnswer.trim().length > 25
     ) {
       const secondPass = sanitizeUrlsAgainstRetrievedSources(parsed.correctedAnswer.trim(), allowedUrls);
       workingAnswer = secondPass.cleanedText;
@@ -223,7 +228,7 @@ Tasks:
         notes:
           removedInvalidUrlsCount > 0
             ? [`Filtered ${removedInvalidUrlsCount} unverified URL(s).`]
-            : ['Completed deterministic source and citation check.'],
+            : ['Completed deterministic source, math, and citation check.'],
         unverifiedClaims: [],
         contradictions: [],
         removedInvalidUrlsCount,

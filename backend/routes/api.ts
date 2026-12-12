@@ -18,6 +18,7 @@ import {
   isGeminiConfigured,
   summarizePdfContent,
 } from '../services/gemini.js';
+import { runImageGenerationAgent } from '../agents/imageGenerationAgent.js';
 import { orchestrateResearchAnswer } from '../services/orchestrator.js';
 import { generateId, PageMetadata, processPdfFile, sanitizeFilename } from '../services/pdfProcessor.js';
 import { invalidateDocumentCache, SourceCitation } from '../services/rag.js';
@@ -301,7 +302,7 @@ function cleanupAttachmentsFromRows(rows: Array<{ attachments?: string }>) {
     try {
       const items = JSON.parse(row.attachments) as ChatAttachmentMeta[];
       for (const item of items) {
-        const match = typeof item.url === 'string' ? item.url.match(/^\/api\/attachments\/(img_[0-9a-f-]+\.(?:png|jpg|webp))$/i) : null;
+        const match = typeof item.url === 'string' ? item.url.match(/^\/api\/attachments\/((?:img|gen)_[0-9a-f-]+\.(?:png|jpg|webp))$/i) : null;
         if (!match) continue;
         const resolved = safeResolveUploadPath(match[1]);
         if (resolved && fs.existsSync(resolved)) {
@@ -382,7 +383,7 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
       database: 'connected',
       geminiConfigured: geminiOk,
       searchConfigured: geminiOk || Boolean(tavilyKey && tavilyKey !== 'MY_TAVILY_API_KEY'),
-      agentsCount: 6,
+      agentsCount: 10,
       maxFileSizeMb: MAX_FILE_SIZE_MB,
     });
   } catch (err) {
@@ -392,7 +393,7 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
 
 apiRouter.get('/attachments/:filename', (req: Request, res: Response) => {
   const filename = String(req.params.filename || '');
-  const match = filename.match(/^img_[0-9a-f-]+\.(png|jpg|webp)$/i);
+  const match = filename.match(/^(?:img|gen)_[0-9a-f-]+\.(png|jpg|webp)$/i);
   if (!match) {
     res.status(400).json({ error: 'Invalid attachment name.' });
     return;
@@ -407,6 +408,28 @@ apiRouter.get('/attachments/:filename', (req: Request, res: Response) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, max-age=86400');
   res.sendFile(filePath);
+});
+
+apiRouter.post('/images/generate', async (req: Request, res: Response) => {
+  try {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'Please provide an image generation prompt.', code: 'EMPTY_PROMPT' });
+      return;
+    }
+    const result = await runImageGenerationAgent({ question: prompt, uploadsDir: UPLOADS_DIR });
+    if (!result.generated) {
+      res.status(result.requiresPaidKey ? 402 : 502).json({
+        error: result.errorMessage || 'Image generation failed.',
+        requiresPaidKey: Boolean(result.requiresPaidKey),
+        code: result.requiresPaidKey ? 'IMAGE_GEN_KEY_REQUIRED' : 'IMAGE_GEN_FAILED',
+      });
+      return;
+    }
+    res.json({ images: result.images, summaryNote: result.summaryNote });
+  } catch (err) {
+    sendApiError(res, err);
+  }
 });
 
 apiRouter.post('/upload', uploadMiddleware.array('files', 10), async (req: Request, res: Response) => {
@@ -654,6 +677,12 @@ apiRouter.post('/chat/stream', async (req: Request, res: Response) => {
         JSON.stringify(imageMeta)
       );
 
+      const assistantAttachments: ChatAttachmentMeta[] = (result.generatedImages || []).map((img, idx) => ({
+        name: `Generated Image ${idx + 1}`,
+        mimeType: img.mimeType,
+        url: img.url,
+      }));
+
       db.prepare(
         'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
@@ -667,7 +696,7 @@ apiRouter.post('/chat/stream', async (req: Request, res: Response) => {
         JSON.stringify(result.externalSources),
         JSON.stringify(result.agentTrace),
         result.verification ? JSON.stringify(result.verification) : null,
-        '[]'
+        JSON.stringify(assistantAttachments)
       );
 
       const nextTitle = chat.title === 'New Chat' ? effectiveQuestion.slice(0, 60) : chat.title;
@@ -1021,6 +1050,12 @@ apiRouter.post('/chat', async (req: Request, res: Response) => {
         JSON.stringify(imageMeta)
       );
 
+      const assistantAttachments: ChatAttachmentMeta[] = (result.generatedImages || []).map((img, idx) => ({
+        name: `Generated Image ${idx + 1}`,
+        mimeType: img.mimeType,
+        url: img.url,
+      }));
+
       db.prepare(
         'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
@@ -1034,7 +1069,7 @@ apiRouter.post('/chat', async (req: Request, res: Response) => {
         JSON.stringify(result.externalSources),
         JSON.stringify(result.agentTrace),
         result.verification ? JSON.stringify(result.verification) : null,
-        '[]'
+        JSON.stringify(assistantAttachments)
       );
 
       const nextTitle = chat.title === 'New Chat' ? effectiveQuestion.slice(0, 60) : chat.title;
@@ -1146,6 +1181,12 @@ apiRouter.post('/chat/regenerate', async (req: Request, res: Response) => {
         db.prepare(`DELETE FROM messages WHERE id IN (${ph})`).run(...trailingIds);
       }
 
+      const assistantAttachments: ChatAttachmentMeta[] = (result.generatedImages || []).map((img, idx) => ({
+        name: `Generated Image ${idx + 1}`,
+        mimeType: img.mimeType,
+        url: img.url,
+      }));
+
       db.prepare(
         'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
@@ -1159,7 +1200,7 @@ apiRouter.post('/chat/regenerate', async (req: Request, res: Response) => {
         JSON.stringify(result.externalSources),
         JSON.stringify(result.agentTrace),
         result.verification ? JSON.stringify(result.verification) : null,
-        '[]'
+        JSON.stringify(assistantAttachments)
       );
 
       db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chat.id);

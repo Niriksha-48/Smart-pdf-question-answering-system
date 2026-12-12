@@ -1,12 +1,17 @@
+import { runCodingAgent } from '../agents/codingAgent.js';
+import { runImageGenerationAgent } from '../agents/imageGenerationAgent.js';
 import { runImageVisionAgent } from '../agents/imageVisionAgent.js';
 import { runInternetResearchAgent } from '../agents/internetResearchAgent.js';
 import { runMathEquationAgent } from '../agents/mathEquationAgent.js';
 import { runPdfUnderstandingAgent } from '../agents/pdfUnderstandingAgent.js';
 import { runReasoningAnalysisAgent } from '../agents/reasoningAnalysisAgent.js';
+import { runTeachingAgent } from '../agents/teachingAgent.js';
 import {
   AgentId,
   AgentLifecycleStatus,
   AgentStatusItem,
+  CodingFinding,
+  ImageGenerationFinding,
   InternetResearchFinding,
   MathFinding,
   OrchestratorInput,
@@ -14,6 +19,7 @@ import {
   PdfFinding,
   QuestionPlan,
   QuestionTaskType,
+  TeachingFinding,
   VerificationSummary,
   VisionFinding,
 } from '../agents/types.js';
@@ -24,11 +30,17 @@ import { isFollowUpStyleCommand } from './rag.js';
 const VISUAL_INTENT_REGEX =
   /\b(diagram|figure|fig\.?|chart|graph|plot|flowchart|architecture|schematic|image|images|illustration|drawing|visual|map|circuit|labels?|axes|axis|curve|topology|workflow|screenshot|photo|picture|attached\s+image)\b/i;
 
+const IMAGE_GENERATION_REGEX =
+  /\b(?:generate|create|draw|make|design|render|produce|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:[\w-]+\s+){0,3}(?:image|picture|illustration|artwork|poster|logo|icon|portrait|wallpaper|diagram\s+image|graphic|photo)\b/i;
+
 const MATH_INTENT_REGEX =
-  /\b(equation|equations|formula|formulas|solve|derive|derivation|calculate|compute|integral|derivative|matrix|eigen|theorem|proof|greek|symbol|symbols|notation|coefficient|variance|gradient|summation|probability|latex|exponent|subscript|superscript|quadratic|factorial|logarithm|percentage)\b|\d+(?:\.\d+)?\s*%\s+of\s+\d+|\d+\s*[+\-*/^×÷]\s*\d+/i;
+  /\b(equation|equations|formula|formulas|solve|derive|derivation|calculate|compute|integral|integrate|derivative|differentiate|partial\s+derivative|limit|limits|matrix|matrices|determinant|inverse|eigenvalue|eigenvector|vector|cross\s+product|dot\s+product|theorem|proof|greek|symbol|symbols|notation|coefficient|variance|standard\s+deviation|median|mean|gradient|summation|probability|permutation|combination|binomial|poisson|normal\s+distribution|latex|exponent|subscript|superscript|quadratic|polynomial|factor|expand|simplify|factorial|logarithm|trigonometry|sine|cosine|tangent|sin|cos|tan|percentage|convert\s+\d+)\b|\d+(?:\.\d+)?\s*%\s+of\s+\d+|\d+\s*[+\-*/^×÷]\s*\d+/i;
 
 const CODING_INTENT_REGEX =
-  /\b(code|program|script|function|debug|bug|stack\s*trace|compile|runtime\s+error|syntax\s+error|python|javascript|typescript|react|node\.js|express|sql|html|css|java|c\+\+|rust|golang|bash|regex|algorithm|refactor|snippet|class|interface|api\s+endpoint)\b|```/i;
+  /\b(code|program|script|function|debug|bug|fix\s+(?:this|the|my)?\s*(?:code|error|bug)|stack\s*trace|traceback|exception|compile|runtime\s+error|syntax\s+error|python|javascript|typescript|react|node\.js|express|sql|html|css|java|c\+\+|rust|golang|bash|regex|algorithm|refactor|snippet|class|interface|api\s+endpoint|project\s+structure)\b|```/i;
+
+const TEACHING_INTENT_REGEX =
+  /\b(teach\s+me|explain\s+(?:to\s+me|in\s+simple|simply|like\s+i'?m|from\s+scratch|clearly)|simplify|simpler|beginner|for\s+beginners|easy\s+words?|plain\s+english|eli5|analogy|analogies|exam[- ]ready|exam\s+prep|study\s+notes|intuitive(?:ly)?|understand\s+this)\b/i;
 
 const WRITING_INTENT_REGEX =
   /\b(rewrite|rephrase|paraphrase|proofread|grammar|tone|draft\s+(?:an?|the)\s+(?:email|letter|essay|message|report|bio|cover)|summarize\s+(?:this|the\s+following)\s+(?:text|paragraph|passage|notes|article)|make\s+(?:this|it)\s+(?:more\s+)?(?:formal|polite|concise|professional)|poem|haiku|story|creative\s+writing)\b/i;
@@ -103,14 +115,17 @@ function isSimpleDirectQuestion(
   codingIntent: boolean,
   writingIntent: boolean,
   logicIntent: boolean,
+  imageGenIntent: boolean,
   requestedLength: 'short' | 'detailed' | 'auto'
 ): boolean {
   if (requestedLength === 'detailed') return false;
-  if (requestedLength === 'short') return !hasUploadedImages && !codingIntent && !writingIntent;
+  if (requestedLength === 'short') {
+    return !hasUploadedImages && !codingIntent && !writingIntent && !imageGenIntent;
+  }
 
   const trimmed = question.trim();
   if (!trimmed || hasUploadedImages || isPureStyleFollowUp) return false;
-  if (codingIntent || writingIntent || logicIntent) return false;
+  if (codingIntent || writingIntent || logicIntent || imageGenIntent) return false;
   if (trimmed.length > 130) return false;
 
   const words = trimmed.split(/\s+/).filter(Boolean);
@@ -131,7 +146,8 @@ function classifyQuestionIntent(
   hasUploadedImages: boolean,
   isPureStyleFollowUp: boolean,
   hasPriorAssistantTurn: boolean,
-  priorAssistantUsedPdf: boolean
+  priorAssistantUsedPdf: boolean,
+  mode: string
 ): {
   plan: QuestionPlan;
   isSimpleQuestion: boolean;
@@ -139,26 +155,37 @@ function classifyQuestionIntent(
   visualIntent: boolean;
   mathIntent: boolean;
   codingIntent: boolean;
+  teachingIntent: boolean;
   writingIntent: boolean;
   logicIntent: boolean;
+  imageGenIntent: boolean;
   explicitPdfIntent: boolean;
   explicitWebIntent: boolean;
   entityFactLookup: boolean;
   hybridWebIntent: boolean;
 } {
-  const visualIntent = hasUploadedImages || VISUAL_INTENT_REGEX.test(question);
-  const mathIntent = MATH_INTENT_REGEX.test(question) || detectMathInText(question);
-  const codingIntent = CODING_INTENT_REGEX.test(question);
-  const writingIntent = WRITING_INTENT_REGEX.test(question);
-  const logicIntent = LOGIC_INTENT_REGEX.test(question);
+  const imageGenIntent =
+    !hasUploadedImages &&
+    !EXPLICIT_PDF_REGEX.test(question) &&
+    IMAGE_GENERATION_REGEX.test(question);
+
+  const visualIntent = hasUploadedImages || (!imageGenIntent && VISUAL_INTENT_REGEX.test(question));
+  const mathIntent = !imageGenIntent && (MATH_INTENT_REGEX.test(question) || detectMathInText(question));
+  const codingIntent = !imageGenIntent && CODING_INTENT_REGEX.test(question);
+  const writingIntent = !imageGenIntent && WRITING_INTENT_REGEX.test(question);
+  const logicIntent = !imageGenIntent && LOGIC_INTENT_REGEX.test(question);
   const explicitPdfIntent = EXPLICIT_PDF_REGEX.test(question);
   const explicitWebIntent = EXPLICIT_WEB_REGEX.test(question);
   const entityFactLookup = ENTITY_FACT_LOOKUP_REGEX.test(question);
   const hybridWebIntent = HYBRID_EXPANSION_REGEX.test(question);
+  const teachingIntent =
+    !imageGenIntent &&
+    (mode === 'simple' || mode === 'exam' || TEACHING_INTENT_REGEX.test(question));
 
   const isPdfOverviewQuery =
     hasDocuments &&
     !hasUploadedImages &&
+    !imageGenIntent &&
     PDF_OVERVIEW_REGEX.test(question) &&
     (explicitPdfIntent || !hasPriorAssistantTurn || /\b(pdf|doc(?:ument)?|file|paper|notes?)\b/i.test(question));
 
@@ -171,14 +198,24 @@ function classifyQuestionIntent(
     codingIntent,
     writingIntent,
     logicIntent,
+    imageGenIntent,
     requestedLength
   );
 
+  const difficultyLevel: 'beginner' | 'intermediate' | 'advanced' =
+    /\b(beginner|eli5|simple|easy|basic|101|from\s+scratch)\b/i.test(question) || mode === 'simple'
+      ? 'beginner'
+      : /\b(advanced|graduate|phd|proof|eigen|partial\s+differential|asymptotic|formal)\b/i.test(question)
+      ? 'advanced'
+      : 'intermediate';
+
   let questionType: QuestionTaskType = 'general_knowledge';
-  if (hasUploadedImages && mathIntent) questionType = 'mathematical';
+  if (imageGenIntent) questionType = 'image_generation';
+  else if (hasUploadedImages && mathIntent) questionType = 'mathematical';
   else if (hasUploadedImages || (hasDocuments && visualIntent)) questionType = 'visual';
   else if (mathIntent) questionType = 'mathematical';
   else if (codingIntent) questionType = 'coding';
+  else if (teachingIntent && !explicitWebIntent && !hybridWebIntent) questionType = 'teaching_simplification';
   else if (writingIntent && !isPdfOverviewQuery) questionType = 'writing_rewrite';
   else if (logicIntent) questionType = 'logical_reasoning';
   else if (hasDocuments && (explicitWebIntent || hybridWebIntent)) questionType = 'complex_research';
@@ -192,9 +229,15 @@ function classifyQuestionIntent(
     !explicitPdfIntent &&
     !isPdfOverviewQuery &&
     !visualIntent &&
-    (codingIntent || writingIntent || (isPureStyleFollowUp && !priorAssistantUsedPdf));
+    (imageGenIntent || codingIntent || writingIntent || (isPureStyleFollowUp && !priorAssistantUsedPdf));
 
   const needsPdf = hasDocuments && !skipPdfForStandaloneGeneral;
+
+  const needsTeaching =
+    !imageGenIntent &&
+    !codingIntent &&
+    !isSimpleQuestion &&
+    (teachingIntent || (isPdfOverviewQuery && mode === 'simple'));
 
   return {
     plan: {
@@ -202,13 +245,22 @@ function classifyQuestionIntent(
       isSimpleQuestion,
       requestedLength,
       lengthConstraint,
+      difficultyLevel,
       needsPdf,
+      needsTeaching,
       needsVision: visualIntent,
       needsMath: mathIntent,
-      needsWebSearch: explicitWebIntent || entityFactLookup || (hasDocuments && hybridWebIntent),
+      needsWebSearch: !imageGenIntent && (explicitWebIntent || entityFactLookup || (hasDocuments && hybridWebIntent)),
+      needsCoding: codingIntent,
+      needsImageGeneration: imageGenIntent,
       needsVerification:
-        mathIntent || explicitWebIntent || entityFactLookup || (needsPdf && !isSimpleQuestion && !isPdfOverviewQuery),
-      allowWebIfPdfInsufficient: !codingIntent && !writingIntent && !isSimpleQuestion && !isPdfOverviewQuery,
+        !imageGenIntent &&
+        (mathIntent ||
+          codingIntent ||
+          explicitWebIntent ||
+          entityFactLookup ||
+          (needsPdf && !isSimpleQuestion && !isPdfOverviewQuery)),
+      allowWebIfPdfInsufficient: !imageGenIntent && !codingIntent && !writingIntent && !isSimpleQuestion && !isPdfOverviewQuery,
       searchQueryHint: question.slice(0, 260),
     },
     isSimpleQuestion,
@@ -216,8 +268,10 @@ function classifyQuestionIntent(
     visualIntent,
     mathIntent,
     codingIntent,
+    teachingIntent,
     writingIntent,
     logicIntent,
+    imageGenIntent,
     explicitPdfIntent,
     explicitWebIntent,
     entityFactLookup,
@@ -227,21 +281,27 @@ function classifyQuestionIntent(
 
 function createInitialAgentStates(): AgentStatusItem[] {
   return [
-    { id: 'pdf_understanding', label: 'PDF Analysis', status: 'pending' },
-    { id: 'image_vision', label: 'Image & Vision', status: 'pending' },
+    { id: 'orchestrator', label: 'Main Orchestrator', status: 'running', detail: 'Analyzing intent & routing specialists...' },
+    { id: 'pdf_understanding', label: 'PDF Understanding', status: 'pending' },
+    { id: 'teaching', label: 'Teaching & Simplification', status: 'pending' },
     { id: 'math_equation', label: 'Math & Equations', status: 'pending' },
+    { id: 'image_vision', label: 'Vision Analysis', status: 'pending' },
     { id: 'internet_research', label: 'Internet Research', status: 'pending' },
-    { id: 'reasoning_analysis', label: 'Reasoning & Analysis', status: 'pending' },
+    { id: 'coding', label: 'Coding Assistant', status: 'pending' },
+    { id: 'reasoning_planning', label: 'Reasoning & Planning', status: 'pending' },
     { id: 'verification', label: 'Verification', status: 'pending' },
+    { id: 'image_generation', label: 'Image Generation', status: 'pending' },
   ];
 }
 
 /**
- * Central Multi-Agent Orchestrator
- * Adaptively routes each question ONLY to the agents genuinely needed, matching
- * response length and conversational tone to the user's question and explicit preferences.
+ * Agent 1: Main Orchestrator Agent
+ * Intelligently classifies each request, creates a task plan, selects ONLY the relevant
+ * specialist agents out of the 10-agent team, executes independent agents concurrently,
+ * and coordinates verified final output.
  */
 export async function orchestrateResearchAnswer(input: OrchestratorInput): Promise<OrchestratorResult> {
+  const tOrchestratorStart = Date.now();
   const { question, documentIds, images = [], history, mode, uploadsDir, onAgentUpdate } = input;
   const agents = createInitialAgentStates();
 
@@ -281,8 +341,10 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     visualIntent,
     mathIntent,
     codingIntent,
+    teachingIntent,
     writingIntent,
     logicIntent,
+    imageGenIntent,
     explicitPdfIntent,
     explicitWebIntent,
     entityFactLookup,
@@ -293,14 +355,120 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     hasUploadedImages,
     isPureStyleFollowUp,
     hasPriorAssistantTurn,
-    priorAssistantUsedPdf
+    priorAssistantUsedPdf,
+    mode
   );
 
-  // Stage 1A: Agent 1 (PDF Understanding) — only when relevant
+  // Fast-path: Image Generation request
+  if (plan.needsImageGeneration) {
+    setAgentStatus(
+      'orchestrator',
+      'completed',
+      'Routed directly to Image Generation Agent',
+      Date.now() - tOrchestratorStart
+    );
+    const skipIds: AgentId[] = [
+      'pdf_understanding',
+      'teaching',
+      'math_equation',
+      'image_vision',
+      'internet_research',
+      'coding',
+      'verification',
+    ];
+    for (const id of skipIds) {
+      setAgentStatus(id, 'skipped', 'Not needed for image generation');
+    }
+
+    const tImg = Date.now();
+    setAgentStatus('image_generation', 'running', 'Generating image from prompt...');
+    const imageGenerationFinding = await runImageGenerationAgent({ question, uploadsDir });
+    setAgentStatus(
+      'image_generation',
+      imageGenerationFinding.generated ? 'completed' : 'unavailable',
+      imageGenerationFinding.summaryNote,
+      Date.now() - tImg
+    );
+
+    const tReason = Date.now();
+    setAgentStatus('reasoning_planning', 'running', 'Preparing response...');
+    const answer = await runReasoningAnalysisAgent({
+      question,
+      history,
+      mode,
+      plan,
+      pdfFinding: {
+        executed: false,
+        chunks: [],
+        sources: [],
+        maxScore: 0,
+        hasStrongEvidence: false,
+        hasPartialEvidence: false,
+        visualPages: [],
+        mathPages: [],
+        documentSummaries: [],
+        summaryNote: 'Skipped.',
+      },
+      visionFinding: {
+        executed: false,
+        visualsFound: false,
+        items: [],
+        analyzedPages: [],
+        summaryNote: 'Skipped.',
+      },
+      mathFinding: {
+        executed: false,
+        hasMath: false,
+        equations: [],
+        computedChecks: [],
+        markdownSummary: '',
+        summaryNote: 'Skipped.',
+      },
+      internetFinding: {
+        executed: false,
+        available: false,
+        provider: 'none',
+        searchQueries: [],
+        researchSummary: '',
+        sources: [],
+      },
+      imageGenerationFinding,
+      hasUploadedImages: false,
+    });
+    setAgentStatus('reasoning_planning', 'completed', 'Prepared image response', Date.now() - tReason);
+
+    return {
+      answer,
+      pdfSources: [],
+      externalSources: [],
+      generatedImages: imageGenerationFinding.images,
+      agentTrace: agents.map((a) => ({ ...a })),
+      visionFinding: {
+        executed: false,
+        visualsFound: false,
+        items: [],
+        analyzedPages: [],
+        summaryNote: 'Skipped.',
+      },
+      mathFinding: {
+        executed: false,
+        hasMath: false,
+        equations: [],
+        computedChecks: [],
+        markdownSummary: '',
+        summaryNote: 'Skipped.',
+      },
+    };
+  }
+
+  // Mark Image Generation skipped for all non-image-generation prompts
+  setAgentStatus('image_generation', 'skipped', 'No image generation requested');
+
+  // Stage 1A: Agent 2 (PDF Understanding) — only when PDFs are attached & relevant
   let pdfFinding: PdfFinding;
   if (plan.needsPdf) {
     const t0 = Date.now();
-    setAgentStatus('pdf_understanding', 'running', 'Checking uploaded PDF passages...');
+    setAgentStatus('pdf_understanding', 'running', 'Searching uploaded PDF passages...');
     pdfFinding = await runPdfUnderstandingAgent({
       question,
       documentIds,
@@ -308,14 +476,18 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
       isOverviewRequest: isPdfOverviewQuery,
     });
 
-    // Ignore weak/accidental PDF hits for general questions that don't mention the PDF
-    if (!explicitPdfIntent && !isPdfOverviewQuery && !pdfFinding.hasStrongEvidence && (isSimpleQuestion || plan.requestedLength === 'short')) {
+    if (
+      !explicitPdfIntent &&
+      !isPdfOverviewQuery &&
+      !pdfFinding.hasStrongEvidence &&
+      (isSimpleQuestion || plan.requestedLength === 'short')
+    ) {
       pdfFinding = {
         ...pdfFinding,
         chunks: [],
         sources: [],
         hasPartialEvidence: false,
-        summaryNote: 'Not covered in selected PDF; answering question directly.',
+        summaryNote: 'Not covered in selected PDF; answering directly.',
       };
       setAgentStatus('pdf_understanding', 'skipped', 'General question outside selected PDF', Date.now() - t0);
     } else {
@@ -334,16 +506,16 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
       documentSummaries: [],
       summaryNote: hasDocuments
         ? 'Skipped PDF lookup for standalone general request.'
-        : 'No PDF documents selected.',
+        : 'No PDF documents attached.',
     };
     setAgentStatus(
       'pdf_understanding',
       'skipped',
-      hasDocuments ? 'Standalone general task' : 'No PDF selected'
+      hasDocuments ? 'Standalone general task' : 'No PDF attached'
     );
   }
 
-  // Adaptive decisions for Stage 1B concurrent agents
+  // Adaptive routing decisions for concurrent specialists
   const hasRelevantVisualPages = pdfFinding.visualPages.length > 0;
   const shouldRunVision =
     hasUploadedImages ||
@@ -363,6 +535,15 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
         pdfHasMathSignals &&
         /\b(explain|what|how|calculate|solve|formula|equation|variable|symbol|derive)\b/i.test(question)));
 
+  const shouldRunTeaching =
+    !codingIntent &&
+    !isSimpleQuestion &&
+    (teachingIntent ||
+      (plan.needsPdf && mode === 'simple') ||
+      (plan.needsPdf && isPdfOverviewQuery && /\b(explain|easy|simple|understand)\b/i.test(question)));
+
+  const shouldRunCoding = codingIntent && !isPureStyleFollowUp;
+
   const isStandaloneGeneralTask =
     !hasUploadedImages &&
     !mathIntent &&
@@ -371,6 +552,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     !explicitPdfIntent &&
     (isSimpleQuestion ||
       codingIntent ||
+      teachingIntent ||
       writingIntent ||
       logicIntent ||
       GENERAL_CONCEPT_REGEX.test(question.trim()) ||
@@ -388,7 +570,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     (explicitWebIntent ||
       entityFactLookup ||
       (plan.needsPdf && hybridWebIntent && !isSimpleQuestion) ||
-      (hasDocuments && pdfMissingRequestedInfo && !codingIntent && !writingIntent) ||
+      (hasDocuments && pdfMissingRequestedInfo && !codingIntent && !writingIntent && !teachingIntent) ||
       (!hasDocuments &&
         !hasUploadedImages &&
         !isStandaloneGeneralTask &&
@@ -398,15 +580,36 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
 
   plan.needsVision = shouldRunVision;
   plan.needsMath = shouldRunMath;
+  plan.needsTeaching = shouldRunTeaching;
+  plan.needsCoding = shouldRunCoding;
   plan.needsWebSearch = shouldRunWeb;
   plan.needsVerification = Boolean(
     shouldRunMath ||
+      shouldRunCoding ||
       shouldRunWeb ||
       (plan.needsPdf && pdfFinding.hasPartialEvidence && !isSimpleQuestion) ||
       hasUploadedImages
   );
 
+  const activeSpecialists: string[] = [];
+  if (pdfFinding.executed && pdfFinding.chunks.length > 0) activeSpecialists.push('PDF');
+  if (shouldRunTeaching) activeSpecialists.push('Teaching');
+  if (shouldRunMath) activeSpecialists.push('Math');
+  if (shouldRunVision) activeSpecialists.push('Vision');
+  if (shouldRunWeb) activeSpecialists.push('Research');
+  if (shouldRunCoding) activeSpecialists.push('Coding');
+  activeSpecialists.push('Reasoning');
+  if (plan.needsVerification) activeSpecialists.push('Verification');
+
+  setAgentStatus(
+    'orchestrator',
+    'completed',
+    `Task: ${plan.questionType.replace(/_/g, ' ')} · Active: ${activeSpecialists.join(', ')}`,
+    Date.now() - tOrchestratorStart
+  );
+
   // Stage 1B: Concurrent specialized agents
+  let teachingFinding: TeachingFinding | undefined;
   let visionFinding: VisionFinding = {
     executed: false,
     visualsFound: false,
@@ -430,8 +633,42 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     researchSummary: '',
     sources: [],
   };
+  let codingFinding: CodingFinding | undefined;
 
   const concurrentTasks: Array<Promise<void>> = [];
+
+  if (shouldRunTeaching) {
+    concurrentTasks.push(
+      (async () => {
+        const t0 = Date.now();
+        setAgentStatus('teaching', 'running', 'Preparing beginner-friendly breakdown & analogies...');
+        try {
+          teachingFinding = await runTeachingAgent({
+            question,
+            mode,
+            difficultyLevel: plan.difficultyLevel,
+            pdfFinding,
+            history,
+          });
+          setAgentStatus(
+            'teaching',
+            teachingFinding.executed ? 'completed' : 'skipped',
+            teachingFinding.summaryNote,
+            Date.now() - t0
+          );
+        } catch (err) {
+          setAgentStatus(
+            'teaching',
+            'error',
+            err instanceof Error ? err.message : 'Teaching guide failed',
+            Date.now() - t0
+          );
+        }
+      })()
+    );
+  } else {
+    setAgentStatus('teaching', 'skipped', 'Standard explanation depth sufficient');
+  }
 
   if (shouldRunVision) {
     concurrentTasks.push(
@@ -440,7 +677,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
         setAgentStatus(
           'image_vision',
           'running',
-          hasUploadedImages ? 'Analyzing uploaded image(s)...' : 'Inspecting PDF diagrams, charts, and labels...'
+          hasUploadedImages ? 'Analyzing attached image(s)...' : 'Inspecting PDF diagrams & charts...'
         );
         try {
           visionFinding = await runImageVisionAgent({ question, pdfFinding, images, uploadsDir });
@@ -468,7 +705,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     concurrentTasks.push(
       (async () => {
         const t0 = Date.now();
-        setAgentStatus('math_equation', 'running', 'Computing expressions & solving equations...');
+        setAgentStatus('math_equation', 'running', 'Computing symbolic/numeric math & LaTeX...');
         try {
           mathFinding = await runMathEquationAgent({
             question,
@@ -476,6 +713,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
             images,
             uploadsDir,
             questionHasMath: mathIntent,
+            isSimpleMath: isSimpleQuestion,
           });
           setAgentStatus('math_equation', 'completed', mathFinding.summaryNote, Date.now() - t0);
         } catch (err) {
@@ -539,18 +777,47 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
         ? 'Covered by uploaded PDF'
         : isSimpleQuestion
         ? 'Not needed for simple direct question'
-        : 'Not needed for general reasoning task'
+        : 'Not needed for this query'
     );
   }
 
   await Promise.all(concurrentTasks);
 
-  // Stage 2: Agent 5 (Reasoning & Analysis) — always runs
+  // If coding + uploaded image screenshot were both present, Coding Agent benefits from visionFinding
+  if (shouldRunCoding) {
+    const tCode = Date.now();
+    setAgentStatus('coding', 'running', 'Writing/debugging code & analyzing edge cases...');
+    try {
+      codingFinding = await runCodingAgent({
+        question,
+        history,
+        pdfFinding,
+        visionFinding,
+      });
+      setAgentStatus(
+        'coding',
+        codingFinding.executed ? 'completed' : 'skipped',
+        codingFinding.summaryNote,
+        Date.now() - tCode
+      );
+    } catch (err) {
+      setAgentStatus(
+        'coding',
+        'error',
+        err instanceof Error ? err.message : 'Coding analysis failed',
+        Date.now() - tCode
+      );
+    }
+  } else {
+    setAgentStatus('coding', 'skipped', 'No programming or debugging request');
+  }
+
+  // Stage 2: Agent 8 (Reasoning & Planning)
   const tReason = Date.now();
   setAgentStatus(
-    'reasoning_analysis',
+    'reasoning_planning',
     'running',
-    isSimpleQuestion ? 'Generating direct concise answer...' : 'Generating natural response...'
+    isSimpleQuestion ? 'Generating direct concise answer...' : 'Synthesizing final response...'
   );
   const draftAnswer = await runReasoningAnalysisAgent({
     question,
@@ -558,27 +825,29 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     mode,
     plan,
     pdfFinding,
+    teachingFinding,
     visionFinding,
     mathFinding,
     internetFinding,
+    codingFinding,
     hasUploadedImages,
   });
   setAgentStatus(
-    'reasoning_analysis',
+    'reasoning_planning',
     'completed',
     isSimpleQuestion
       ? 'Generated direct concise answer'
-      : `Generated ${plan.questionType.replace(/_/g, ' ')} response`,
+      : `Synthesized ${plan.questionType.replace(/_/g, ' ')} answer`,
     Date.now() - tReason
   );
 
-  // Stage 3: Agent 6 (Verification) — adaptive!
+  // Stage 3: Agent 9 (Verification) — adaptive!
   let verifiedAnswer = draftAnswer;
   let verification: VerificationSummary | undefined;
 
   if (plan.needsVerification) {
     const tVerify = Date.now();
-    setAgentStatus('verification', 'running', 'Verifying facts, calculations, and citations...');
+    setAgentStatus('verification', 'running', 'Verifying facts, math, code & citations...');
     const lastAssistantContext = [...history].reverse().find((h) => h.role === 'assistant')?.content;
     const verifyRes = await runVerificationAgent({
       question,
@@ -587,6 +856,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
       visionFinding,
       mathFinding,
       internetFinding,
+      codingFinding,
       hasUploadedImages,
       isSimpleQuestion,
       lengthConstraint: plan.lengthConstraint,
@@ -603,7 +873,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
         : `Verified (${verification.confidence} confidence)`;
     setAgentStatus('verification', 'completed', verifyDetail, Date.now() - tVerify);
   } else {
-    setAgentStatus('verification', 'skipped', 'Not needed for direct question');
+    setAgentStatus('verification', 'skipped', 'Not needed for direct general question');
   }
 
   const finalPdfSources =
@@ -613,6 +883,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     answer: verifiedAnswer,
     pdfSources: finalPdfSources,
     externalSources: internetFinding.sources,
+    generatedImages: [],
     agentTrace: agents.map((a) => ({ ...a })),
     verification,
     visionFinding,

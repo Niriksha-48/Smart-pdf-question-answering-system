@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, FileUp, Menu, Trash2, X } from 'lucide-react';
+import { AlertTriangle, FileUp, Menu, Moon, Sun, Trash2, X } from 'lucide-react';
 import { ChatInterface } from './components/ChatInterface';
 import { DocumentPanel } from './components/DocumentPanel';
 import { PdfViewerModal } from './components/PdfViewerModal';
@@ -74,13 +74,17 @@ export default function App() {
   const [liveAgents, setLiveAgents] = useState<AgentStatusItem[]>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [lastFailedRequest, setLastFailedRequest] = useState<{
+    question: string;
+    overrideMode?: AnswerMode;
+    images?: ImageUploadInput[];
+  } | null>(null);
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showUploadArea, setShowUploadArea] = useState(false);
   const [pdfViewerTarget, setPdfViewerTarget] = useState<PdfViewerTarget | null>(null);
 
-  // Sync dark class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === 'dark') {
@@ -106,7 +110,6 @@ export default function App() {
       setDocuments(docsRes.documents);
       setChats(chatsRes.chats);
 
-      // Select latest chat if available, otherwise auto-select all ready documents
       if (chatsRes.chats.length > 0) {
         const latestChat = chatsRes.chats[0];
         setActiveChatId(latestChat.id);
@@ -115,13 +118,7 @@ export default function App() {
         const validDocIds = detail.chat.selectedDocumentIds.filter((id) =>
           docsRes.documents.some((d) => d.id === id)
         );
-        if (validDocIds.length > 0) {
-          setSelectedDocumentIds(validDocIds);
-        } else {
-          setSelectedDocumentIds(docsRes.documents.length > 0 ? [docsRes.documents[0].id] : []);
-        }
-      } else {
-        setSelectedDocumentIds(docsRes.documents.length > 0 ? [docsRes.documents[0].id] : []);
+        setSelectedDocumentIds(validDocIds);
       }
     } catch (err) {
       setErrorBanner(
@@ -225,6 +222,7 @@ export default function App() {
 
   const handleNewChat = async () => {
     setErrorBanner(null);
+    setLastFailedRequest(null);
     try {
       const { chat } = await createChat({
         title: 'New Chat',
@@ -240,6 +238,7 @@ export default function App() {
 
   const handleSelectChat = async (chatId: string) => {
     setErrorBanner(null);
+    setLastFailedRequest(null);
     try {
       const detail = await fetchChatDetail(chatId);
       setActiveChatId(detail.chat.id);
@@ -247,9 +246,7 @@ export default function App() {
       const validIds = detail.chat.selectedDocumentIds.filter((id) =>
         documents.some((d) => d.id === id)
       );
-      if (validIds.length > 0) {
-        setSelectedDocumentIds(validIds);
-      }
+      setSelectedDocumentIds(validIds);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to load chat conversation.');
     }
@@ -310,6 +307,7 @@ export default function App() {
     images?: ImageUploadInput[]
   ) => {
     setErrorBanner(null);
+    setLastFailedRequest(null);
 
     const trimmedQuestion = question.trim();
     const effectiveDisplayQuestion =
@@ -417,24 +415,32 @@ export default function App() {
           return;
         } catch (fallbackErr) {
           setMessages((prev) => prev.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId));
+          setLastFailedRequest({ question: trimmedQuestion, overrideMode, images });
           setErrorBanner(
-            fallbackErr instanceof Error ? fallbackErr.message : 'Failed to get an answer from Gemini.'
+            fallbackErr instanceof Error ? fallbackErr.message : 'Failed to get an answer from the AI service.'
           );
           return;
         }
       }
 
       setMessages((prev) => prev.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId));
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to get an answer from Gemini.');
+      setLastFailedRequest({ question: trimmedQuestion, overrideMode, images });
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to get an answer from the AI service.');
     } finally {
       setIsSending(false);
       setLiveAgents([]);
     }
   };
 
+  const handleRetryLast = async () => {
+    if (!lastFailedRequest) return;
+    const req = lastFailedRequest;
+    await handleSendMessage(req.question, req.overrideMode, req.images);
+  };
+
   const handleExplainSimpler = async (previousUserQuestion: string) => {
     await handleSendMessage(
-      `Explain the answer to "${previousUserQuestion}" in simple, easy-to-understand words.`,
+      `Explain the answer to "${previousUserQuestion}" in simple, beginner-friendly words with an intuitive example.`,
       'simple'
     );
   };
@@ -443,6 +449,13 @@ export default function App() {
     await handleSendMessage(
       `Give the answer to "${previousUserQuestion}" clearly point-wise in concise bullet points.`,
       'key_points'
+    );
+  };
+
+  const handleExplainStepByStep = async (previousUserQuestion: string) => {
+    await handleSendMessage(
+      `Explain "${previousUserQuestion}" clearly step by step.`,
+      'standard'
     );
   };
 
@@ -559,6 +572,7 @@ export default function App() {
         onPreviewDocument={(doc) =>
           setPdfViewerTarget({ documentId: doc.id, filename: doc.filename, pageNumber: 1 })
         }
+        onOpenUploadModal={() => setShowUploadArea(true)}
         chats={chats}
         activeChatId={activeChatId}
         onNewChat={handleNewChat}
@@ -572,7 +586,7 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Clean Workspace Top Header */}
+        {/* Clean 3-Zone Workspace Header */}
         <header className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -584,7 +598,7 @@ export default function App() {
               <Menu className="h-5 w-5" />
             </button>
             <h2 className="truncate font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {activeChat ? activeChat.title : 'New Study Session'}
+              {activeChat ? activeChat.title : 'New Conversation'}
             </h2>
           </div>
 
@@ -596,9 +610,24 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                Clear Chat
+                Clear
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() =>
+                setSettings((prev) => ({
+                  ...prev,
+                  theme: prev.theme === 'dark' ? 'light' : 'dark',
+                }))
+              }
+              aria-label="Toggle color theme"
+              title="Toggle light/dark theme"
+              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
 
             <button
               type="button"
@@ -606,61 +635,62 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap shrink-0"
             >
               <FileUp className="h-3.5 w-3.5" />
-              Upload PDF
+              Attach PDF
             </button>
           </div>
         </header>
 
-        {/* Server Gemini Configuration Warning (only shown if backend reports missing key) */}
+        {/* Server Gemini Configuration Warning */}
         {health && !health.geminiConfigured && (
           <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 sm:px-6 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              Gemini API key is not set on the server. Configure <code>GEMINI_API_KEY</code> in Settings &gt; Secrets (or <code>.env</code> locally) to process PDFs and generate answers.
+              Gemini API key is not set on the server. Configure <code>GEMINI_API_KEY</code> in Settings &gt; Secrets (or <code>.env</code> locally) to enable AI responses.
             </span>
           </div>
         )}
 
-        {/* Selected Documents & Study Tools Bar */}
+        {/* PDF Context & Study Actions Bar (only visible when PDFs exist) */}
         <DocumentPanel
           allDocuments={documents}
           selectedDocuments={selectedDocuments}
           onToggleDocument={handleToggleDocument}
           onSelectSingleDocument={handleSelectSingleDocument}
           onSelectAllDocuments={handleSelectAllDocuments}
-          answerMode={answerMode}
-          onChangeMode={setAnswerMode}
           onSummarize={handleSummarize}
           onGenerateQuestions={handleGenerateQuestions}
           onFindKeyPoints={handleFindKeyPoints}
           busyAction={busyAction}
         />
 
-        {/* Chat & Upload Main Viewport */}
+        {/* Chat Viewport */}
         <ChatInterface
           messages={messages}
           allDocuments={documents}
           selectedDocuments={selectedDocuments}
           onSelectSingleDocument={handleSelectSingleDocument}
           onToggleDocument={handleToggleDocument}
-          maxFileSizeMb={health?.maxFileSizeMb ?? 25}
+          onOpenUploadModal={() => setShowUploadArea(true)}
           answerMode={answerMode}
+          onChangeMode={setAnswerMode}
           showSourcePassages={settings.showSourcePassages}
           isSending={isSending}
           liveAgents={liveAgents}
           busyAction={busyAction}
           errorBanner={errorBanner}
+          canRetryLast={Boolean(lastFailedRequest)}
           onDismissError={() => setErrorBanner(null)}
+          onRetryLast={handleRetryLast}
           onSendMessage={handleSendMessage}
           onRegenerateLast={handleRegenerateLast}
           onExplainSimpler={handleExplainSimpler}
           onExplainPointWise={handleExplainPointWise}
-          onUploadSuccess={handleUploadSuccess}
+          onExplainStepByStep={handleExplainStepByStep}
           onOpenPdfPage={setPdfViewerTarget}
         />
       </div>
 
-      {/* Centered Upload PDF Modal when triggered from Header */}
+      {/* Centered Upload PDF Modal */}
       {showUploadArea && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"

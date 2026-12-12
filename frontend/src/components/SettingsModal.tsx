@@ -64,7 +64,7 @@ export function SettingsModal({ open, onClose, settings, onUpdateSettings, healt
               Default Answer Style
             </label>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Controls how answers are formatted from retrieved PDF passages.
+              Controls how responses are formatted across general AI and PDF questions.
             </p>
             <div className="mt-3 space-y-2">
               {modes.map((m) => {
@@ -102,7 +102,7 @@ export function SettingsModal({ open, onClose, settings, onUpdateSettings, healt
                 Show Supporting Excerpts
               </p>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Display quoted PDF passage snippets inside source references.
+                Display quoted PDF and web snippets inside source references.
               </p>
             </div>
             <button
@@ -172,7 +172,9 @@ export function SettingsModal({ open, onClose, settings, onUpdateSettings, healt
                 <span aria-hidden="true">·</span>
                 <span>Live Search: {health.searchConfigured ? 'Active' : 'Unavailable'}</span>
                 <span aria-hidden="true">·</span>
-                <span className="tabular-nums">Max PDF Size: {health.maxFileSizeMb} MB</span>
+                <span className="tabular-nums">{health.agentsCount ?? 10} Agents</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">Max PDF: {health.maxFileSizeMb} MB</span>
               </div>
             </div>
           )}

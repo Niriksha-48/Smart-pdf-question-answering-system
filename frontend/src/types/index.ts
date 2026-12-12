@@ -1,12 +1,16 @@
 export type AnswerMode = 'standard' | 'simple' | 'exam' | 'key_points';
 
 export type AgentId =
+  | 'orchestrator'
   | 'pdf_understanding'
-  | 'image_vision'
+  | 'teaching'
   | 'math_equation'
+  | 'image_vision'
   | 'internet_research'
-  | 'reasoning_analysis'
-  | 'verification';
+  | 'coding'
+  | 'reasoning_planning'
+  | 'verification'
+  | 'image_generation';
 
 export type AgentLifecycleStatus =
   | 'pending'

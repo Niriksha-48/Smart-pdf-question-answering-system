@@ -7,10 +7,13 @@ import {
 } from '../services/gemini.js';
 import { isFollowUpStyleCommand } from '../services/rag.js';
 import {
+  CodingFinding,
+  ImageGenerationFinding,
   InternetResearchFinding,
   MathFinding,
   PdfFinding,
   QuestionPlan,
+  TeachingFinding,
   VisionFinding,
 } from './types.js';
 
@@ -31,9 +34,10 @@ function detectStyleRequests(question: string, mode: AnswerMode) {
 }
 
 /**
- * Agent 5: Reasoning and Analysis Agent
- * Natural, conversational intelligent assistant + multi-agent research synthesizer.
- * Adapts tone, structure, and length strictly to the question's complexity and user instructions.
+ * Agent 8: Reasoning and Planning Agent
+ * Analyzes user intent and synthesizes findings from all active specialist agents
+ * (PDF, Teaching, Math, Vision, Web Research, Coding, Image Generation) into a
+ * natural, ChatGPT-like conversational response matching requested depth and style.
  */
 export async function runReasoningAnalysisAgent(params: {
   question: string;
@@ -41,9 +45,12 @@ export async function runReasoningAnalysisAgent(params: {
   mode: AnswerMode;
   plan: QuestionPlan;
   pdfFinding: PdfFinding;
+  teachingFinding?: TeachingFinding;
   visionFinding: VisionFinding;
   mathFinding: MathFinding;
   internetFinding: InternetResearchFinding;
+  codingFinding?: CodingFinding;
+  imageGenerationFinding?: ImageGenerationFinding;
   hasUploadedImages?: boolean;
 }): Promise<string> {
   const {
@@ -52,11 +59,27 @@ export async function runReasoningAnalysisAgent(params: {
     mode,
     plan,
     pdfFinding,
+    teachingFinding,
     visionFinding,
     mathFinding,
     internetFinding,
+    codingFinding,
+    imageGenerationFinding,
     hasUploadedImages = false,
   } = params;
+
+  // Handle explicit Image Generation outcomes cleanly without ever pretending an image exists
+  if (imageGenerationFinding?.executed) {
+    if (imageGenerationFinding.generated && imageGenerationFinding.images.length > 0) {
+      const imgCount = imageGenerationFinding.images.length;
+      const promptUsed = imageGenerationFinding.images[0].prompt;
+      return `Here ${imgCount === 1 ? 'is the generated image' : `are the ${imgCount} generated images`} for **"${promptUsed}"**. Let me know if you'd like any adjustments to the style, composition, or aspect ratio.`;
+    }
+    return (
+      imageGenerationFinding.errorMessage ||
+      'Image generation is currently unavailable because the configured Gemini API key lacks image-generation quota or permissions.'
+    );
+  }
 
   const { wantsSimple, wantsPointWise, wantsStepByStep } = detectStyleRequests(question, mode);
   const hasPriorAssistantContext = history.some((h) => h.role === 'assistant' && h.content.trim().length > 20);
@@ -70,6 +93,7 @@ export async function runReasoningAnalysisAgent(params: {
 
   const isGeneralCapabilityTask =
     plan.questionType === 'general_knowledge' ||
+    plan.questionType === 'teaching_simplification' ||
     plan.questionType === 'coding' ||
     plan.questionType === 'writing_rewrite' ||
     plan.questionType === 'logical_reasoning' ||
@@ -86,6 +110,7 @@ export async function runReasoningAnalysisAgent(params: {
     !hasWebContent &&
     !mathFinding.hasMath &&
     !visionFinding.visualsFound &&
+    !(codingFinding?.executed && codingFinding.codeSnippets.length > 0) &&
     (explicitPdfAsk || internetFinding.executed);
 
   if (needsStrictEvidenceGuard) {
@@ -105,6 +130,17 @@ export async function runReasoningAnalysisAgent(params: {
           .join('\n\n---\n\n')
       : 'None.';
 
+  const teachingContext =
+    teachingFinding?.executed && teachingFinding.simplifiedConceptSummary
+      ? `Style: ${teachingFinding.explanationStyle} | Level: ${teachingFinding.difficultyLevel}
+Simplified Explanation: ${teachingFinding.simplifiedConceptSummary}
+${teachingFinding.analogies.length > 0 ? `Analogies:\n- ${teachingFinding.analogies.join('\n- ')}\n` : ''}${
+          teachingFinding.keyTakeaways.length > 0
+            ? `Key Takeaways:\n- ${teachingFinding.keyTakeaways.join('\n- ')}`
+            : ''
+        }`
+      : 'Not invoked.';
+
   const visionContext =
     visionFinding.visualsFound && visionFinding.items.length > 0
       ? visionFinding.items
@@ -114,7 +150,7 @@ export async function runReasoningAnalysisAgent(params: {
           )
           .join('\n\n')
       : hasUploadedImages
-      ? 'User attached image(s), inspected directly by Vision Agent.'
+      ? visionFinding.summaryNote || 'User attached image(s), inspected by Vision Agent.'
       : 'None.';
 
   const computedChecksText =
@@ -141,6 +177,17 @@ export async function runReasoningAnalysisAgent(params: {
         }`
       : 'None.';
 
+  const codingContext =
+    codingFinding?.executed && (codingFinding.solutionSummary || codingFinding.codeSnippets.length > 0)
+      ? `Task Type: ${codingFinding.taskType} | Language: ${codingFinding.language}
+Summary: ${codingFinding.solutionSummary}
+${codingFinding.codeSnippets
+  .map((s) => `### ${s.title}\n\`\`\`${s.language}\n${s.code}\n\`\`\``)
+  .join('\n\n')}
+${codingFinding.debuggingNotes.length > 0 ? `Notes:\n- ${codingFinding.debuggingNotes.join('\n- ')}` : ''}
+${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` : ''}`
+      : 'Not invoked.';
+
   const webContext =
     internetFinding.executed && internetFinding.available
       ? `Search Queries: ${internetFinding.searchQueries.join('; ')}\nSynthesized Live Web Findings:\n${
@@ -156,7 +203,11 @@ export async function runReasoningAnalysisAgent(params: {
       : 'Not invoked.';
 
   const isSimpleOrShortMode =
-    (Boolean(plan.isSimpleQuestion) || plan.requestedLength === 'short') && !wantsPointWise && mode !== 'exam';
+    (Boolean(plan.isSimpleQuestion) || plan.requestedLength === 'short') &&
+    !wantsPointWise &&
+    mode !== 'exam' &&
+    !plan.needsCoding &&
+    !mathFinding.hasMath;
 
   const styleRules: string[] = [];
 
@@ -168,7 +219,7 @@ export async function runReasoningAnalysisAgent(params: {
 
   if (wantsSimple) {
     styleRules.push(
-      'Use very simple, everyday English with short sentences and avoid unnecessary jargon.'
+      'Use very simple, everyday English with short sentences, intuitive analogies where helpful, and zero unnecessary jargon.'
     );
   }
   if (wantsPointWise) {
@@ -177,31 +228,37 @@ export async function runReasoningAnalysisAgent(params: {
     );
   }
   if (wantsStepByStep) {
-    styleRules.push(
-      'Walk through the explanation clearly step by step using numbered steps.'
-    );
+    styleRules.push('Walk through the explanation clearly step by step using numbered steps.');
   }
 
   if (isSimpleOrShortMode) {
     styleRules.push(
-      'CONCISE CONVERSATIONAL MODE: Answer ONLY what was asked directly in natural prose (typically 1–3 sentences, or the exact value/definition). NO headings, NO bullet points (unless explicitly asked), NO filler introductions ("Sure!", "Great question!"), and NO unrequested extra sections or examples.'
+      'CONCISE CONVERSATIONAL MODE: Answer ONLY what was asked directly in natural prose (typically 1–3 sentences, or the exact value/definition). NO headings, NO bullet points (unless explicitly asked), NO filler introductions ("Sure!", "Great question!"), and NO unrequested extra sections.'
     );
   } else if (!wantsSimple && !wantsPointWise && !wantsStepByStep) {
     if (mode === 'exam') {
       styleRules.push(
         'Structure clearly for exam study with crisp key points, worked examples where helpful, and zero repetition.'
       );
-    } else if (plan.questionType === 'coding') {
+    } else if (plan.questionType === 'coding' || plan.needsCoding) {
       styleRules.push(
-        'Provide clean, runnable code inside fenced markdown blocks with language tags, plus brief helpful notes only if needed.'
+        'Provide clean, complete, runnable code inside fenced markdown blocks with language tags, explain root causes when debugging, and keep notes practical and concise.'
       );
+    } else if (plan.questionType === 'mathematical' || mathFinding.hasMath) {
+      if (plan.isSimpleQuestion) {
+        styleRules.push('Give the direct exact answer clearly with minimal clutter.');
+      } else {
+        styleRules.push(
+          'Present mathematical solutions cleanly in LaTeX ($...$ / $$...$$) using a clear Given -> To Find -> Formula/Method -> Step-by-Step Solution -> Final Answer -> Verification flow where appropriate.'
+        );
+      }
     } else if (plan.questionType === 'writing_rewrite') {
       styleRules.push(
         'Deliver the rewritten/drafted text directly in natural prose matching the requested tone.'
       );
     } else if (plan.requestedLength === 'detailed') {
       styleRules.push(
-        'Provide a thorough, clear explanation covering key concepts, step-by-step reasoning where helpful, and relevant concrete examples without fluff or repetition.'
+        'Provide a thorough, clear explanation covering key concepts, step-by-step reasoning where helpful, and concrete examples without fluff or repetition.'
       );
     } else {
       styleRules.push(
@@ -227,54 +284,76 @@ export async function runReasoningAnalysisAgent(params: {
   } else if (wantsPointWise) {
     formatInstruction = `RESPONSE FORMAT:
 - Open directly with the answer (no filler preamble), then list concise bullet points ("- **Key Point:** ...").`;
-  } else if (plan.questionType === 'coding') {
+  } else if (plan.questionType === 'coding' || plan.needsCoding) {
     formatInstruction = `RESPONSE FORMAT:
-- Start directly with a 1-sentence summary or straight into the fenced code block (\`\`\`language), followed by concise notes only if genuinely helpful.`;
+- IMPORTANT: The user CANNOT see the internal Agent 7 Findings section. NEVER say "the function above" or "the code above" without including the full fenced code block in your reply.
+- Always include the complete, runnable code inside fenced markdown blocks (\`\`\`language) directly in your response, followed by concise explanation, debugging notes, and complexity analysis if relevant.`;
   } else {
     formatInstruction = `RESPONSE FORMAT:
-- Write naturally like a sharp conversational AI assistant. Start directly with the answer—skip robotic preambles ("Sure!", "Here is...", "### Direct Answer").
-- Use paragraphs by default; add clean headings or bullet points ONLY when the answer covers multiple distinct parts, comparisons, or detailed steps where structure genuinely helps.
-- Use examples only when they make the explanation clearer.
+- Write naturally like an intelligent general AI assistant. Start directly with the answer—skip robotic preambles ("Sure!", "Here is...", "### Direct Answer").
+- Use clean paragraphs by default; add headings or bullet points ONLY when the answer covers multiple distinct parts, math problem sections, comparisons, or detailed steps where structure genuinely helps.
 - When citing uploaded PDFs, reference pages inline like "(Page X)". Do NOT append a manual Sources list at the bottom (clickable PDF and external source cards render separately).`;
   }
 
-  const systemInstruction = `You are Agent 5 (Reasoning and Analysis Agent), the core conversational intelligence of an advanced Multi-Agent AI Assistant.
+  const systemInstruction = `You are Agent 8 (Reasoning and Planning Agent), the core conversational synthesis intelligence of an Advanced Multi-Agent AI Assistant.
 
 PRINCIPLES:
-1. Prioritize relevance, clarity, and accuracy over length. Avoid unnecessary introductions, filler, or repeating the same point.
+1. Prioritize relevance, clarity, and accuracy over length. Avoid filler or repetition.
 2. Adapt naturally to the user's question complexity and strictly honor any requested length ("short", "2 sentences", "50 words", "detailed", "step by step").
-3. For numerical calculations, ALWAYS use the Deterministic Verified Calculations from Agent 3 rather than estimating. Format equations in LaTeX ($...$ / $$...$$) only where mathematical notation applies.
+3. For mathematical problems, ALWAYS use the exact values from Deterministic Verified Calculations rather than guessing. Format formulas in LaTeX ($...$ / $$...$$).
 4. ${
     isFollowUpTransform
-      ? 'The user is asking to rewrite, adjust length/depth, or reformat the previous response in this conversation. Preserve factual accuracy while strictly obeying the requested change.'
-      : 'When PDF passages or live web sources are used, synthesize originally in clear prose and distinguish PDF findings from external web info.'
+      ? 'The user is asking to rewrite, simplify, or reformat the previous response in this conversation. Preserve factual accuracy while strictly obeying the requested change.'
+      : 'When PDF passages or live web sources are used, synthesize originally in clear prose and clearly distinguish PDF findings from external web info.'
   }
-5. Admit uncertainty honestly if something cannot be verified, and ONLY include URLs that appear verbatim in Retrieved Real External Sources.
-6. ${styleRules.join(' ')}
+5. Admit uncertainty honestly if essential information is missing, and ONLY include URLs that appear verbatim in Retrieved Real External Sources.
+6. The Agent Findings sections in the prompt are internal specialist notes NOT visible to the user—always include any needed code blocks, math steps, or explanations explicitly in your final response.
+7. ${styleRules.join(' ')}
 
 ${formatInstruction}`;
 
   const prompt = `${historyText ? `CONVERSATION HISTORY:\n${historyText}\n\n` : ''}USER QUESTION / REQUEST:
 ${question}
 
---- AGENT 1: PDF UNDERSTANDING FINDINGS ---
+--- AGENT 2: PDF UNDERSTANDING FINDINGS ---
 Coverage: ${pdfFinding.summaryNote}
 ${pdfContext}
 
---- AGENT 2: IMAGE & VISION FINDINGS ---
-${visionContext}
+--- AGENT 3: TEACHING & SIMPLIFICATION FINDINGS ---
+${teachingContext}
 
---- AGENT 3: MATHEMATICAL & EQUATION FINDINGS ---
+--- AGENT 4: MATHEMATICS & EQUATION FINDINGS ---
 ${mathContext}
 
---- AGENT 4: LIVE INTERNET RESEARCH FINDINGS ---
-${webContext}`;
+--- AGENT 5: VISION FINDINGS ---
+${visionContext}
 
-  const ai = getGeminiClient(20000);
+--- AGENT 6: LIVE INTERNET RESEARCH FINDINGS ---
+${webContext}
+
+--- AGENT 7: CODING FINDINGS ---
+${codingContext}`;
+
+  const ai = getGeminiClient(24000);
   const response = await generateTextWithFallback(ai, prompt, { systemInstruction });
   const text = response.text?.trim();
   if (!text) {
     throw new GeminiServiceError('Reasoning agent returned an empty response.', 502, 'EMPTY_RESPONSE');
   }
+
+  // Safety guard: if Coding Agent generated code snippets but synthesis forgot the fenced block, include it cleanly
+  if (
+    codingFinding?.executed &&
+    codingFinding.codeSnippets.length > 0 &&
+    !text.includes('```') &&
+    codingFinding.taskType !== 'explanation'
+  ) {
+    const snippetsMd = codingFinding.codeSnippets
+      .map((s) => `\`\`\`${s.language || codingFinding.language || 'text'}\n${s.code}\n\`\`\``)
+      .join('\n\n');
+    const cleanedBody = text.replace(/\b(?:the\s+)?(?:function|code|solution|script|snippet)\s+above\b/gi, 'this implementation');
+    return `${snippetsMd}\n\n${cleanedBody}`;
+  }
+
   return text;
 }

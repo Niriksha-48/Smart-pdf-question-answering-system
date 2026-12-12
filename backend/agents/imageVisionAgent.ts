@@ -148,8 +148,10 @@ Instructions:
       for (const img of images) {
         analyzedPages.push({ filename: img.name, pageNumber: 1 });
       }
-    } catch {
-      // Continue gracefully
+    } catch (err) {
+      if (!pdfFinding.executed || pdfFinding.visualPages.length === 0) {
+        throw err instanceof Error ? err : new Error('Failed to analyze attached image.');
+      }
     }
   }
 

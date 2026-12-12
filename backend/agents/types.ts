@@ -2,12 +2,16 @@ import { AnswerMode, ConversationTurn, RetrievedChunkContext } from '../services
 import { SourceCitation } from '../services/rag.js';
 
 export type AgentId =
+  | 'orchestrator'
   | 'pdf_understanding'
-  | 'image_vision'
+  | 'teaching'
   | 'math_equation'
+  | 'image_vision'
   | 'internet_research'
-  | 'reasoning_analysis'
-  | 'verification';
+  | 'coding'
+  | 'reasoning_planning'
+  | 'verification'
+  | 'image_generation';
 
 export type AgentLifecycleStatus =
   | 'pending'
@@ -38,6 +42,15 @@ export interface ChatAttachmentMeta {
   url: string;
 }
 
+export interface GeneratedImageMeta {
+  id: string;
+  url: string;
+  prompt: string;
+  mimeType: string;
+  aspectRatio?: string;
+  model: string;
+}
+
 export interface DocumentPageInfo {
   documentId: string;
   filename: string;
@@ -59,7 +72,23 @@ export interface PdfFinding {
   hasPartialEvidence: boolean;
   visualPages: DocumentPageInfo[];
   mathPages: DocumentPageInfo[];
-  documentSummaries: Array<{ id: string; filename: string; storedFilename: string; pageCount: number; isScanned: boolean }>;
+  documentSummaries: Array<{
+    id: string;
+    filename: string;
+    storedFilename: string;
+    pageCount: number;
+    isScanned: boolean;
+  }>;
+  summaryNote: string;
+}
+
+export interface TeachingFinding {
+  executed: boolean;
+  explanationStyle: 'beginner' | 'step_by_step' | 'exam_prep' | 'analogy';
+  difficultyLevel: 'beginner' | 'intermediate' | 'advanced';
+  simplifiedConceptSummary: string;
+  analogies: string[];
+  keyTakeaways: string[];
   summaryNote: string;
 }
 
@@ -96,8 +125,19 @@ export interface MathFinding {
   executed: boolean;
   hasMath: boolean;
   equations: MathEquationItem[];
-  computedChecks: Array<{ expression: string; result: string }>;
+  computedChecks: Array<{ expression: string; result: string; kind?: string; latex?: string }>;
   markdownSummary: string;
+  summaryNote: string;
+}
+
+export interface CodingFinding {
+  executed: boolean;
+  taskType: 'generation' | 'debugging' | 'explanation' | 'refactoring' | 'architecture';
+  language: string;
+  solutionSummary: string;
+  codeSnippets: Array<{ title: string; language: string; code: string }>;
+  debuggingNotes: string[];
+  complexityNote?: string;
   summaryNote: string;
 }
 
@@ -119,6 +159,15 @@ export interface InternetResearchFinding {
   unavailableReason?: string;
 }
 
+export interface ImageGenerationFinding {
+  executed: boolean;
+  generated: boolean;
+  images: GeneratedImageMeta[];
+  errorMessage?: string;
+  requiresPaidKey?: boolean;
+  summaryNote: string;
+}
+
 export interface VerificationSummary {
   verified: boolean;
   confidence: 'high' | 'medium' | 'low';
@@ -130,6 +179,7 @@ export interface VerificationSummary {
 
 export type QuestionTaskType =
   | 'general_knowledge'
+  | 'teaching_simplification'
   | 'coding'
   | 'writing_rewrite'
   | 'logical_reasoning'
@@ -141,18 +191,23 @@ export type QuestionTaskType =
   | 'visual'
   | 'mathematical'
   | 'external_lookup'
-  | 'complex_research';
+  | 'complex_research'
+  | 'image_generation';
 
 export interface QuestionPlan {
   questionType: QuestionTaskType;
   isSimpleQuestion?: boolean;
   requestedLength?: 'short' | 'detailed' | 'auto';
   lengthConstraint?: string;
+  difficultyLevel?: 'beginner' | 'intermediate' | 'advanced';
   needsPdf: boolean;
+  needsTeaching: boolean;
   needsVision: boolean;
   needsMath: boolean;
   needsWebSearch: boolean;
+  needsCoding: boolean;
   needsVerification: boolean;
+  needsImageGeneration: boolean;
   allowWebIfPdfInsufficient: boolean;
   searchQueryHint: string;
 }
@@ -171,6 +226,7 @@ export interface OrchestratorResult {
   answer: string;
   pdfSources: SourceCitation[];
   externalSources: ExternalSource[];
+  generatedImages: GeneratedImageMeta[];
   agentTrace: AgentStatusItem[];
   verification?: VerificationSummary;
   visionFinding: VisionFinding;

@@ -6,29 +6,32 @@ import remarkMath from 'remark-math';
 import {
   AlertCircle,
   AlertTriangle,
-  BookOpenText,
   Calculator,
   Check,
   Code2,
   Copy,
+  Download,
   ExternalLink,
+  Eye,
   FileText,
+  FileUp,
   Globe,
+  GraduationCap,
   ImagePlus,
   Lightbulb,
   ListChecks,
   Loader2,
-  PenLine,
   RefreshCw,
+  RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
+  Wand2,
   X,
 } from 'lucide-react';
 import { apiUrl } from '../services/api';
 import { AgentStatusItem, AnswerMode, ChatMessage, DocumentItem, ImageUploadInput, PdfViewerTarget } from '../types';
 import { AgentActivityPanel } from './AgentActivityPanel';
-import { UploadZone } from './UploadZone';
 
 interface ChatInterfaceProps {
   messages: ChatMessage[];
@@ -36,42 +39,57 @@ interface ChatInterfaceProps {
   selectedDocuments: DocumentItem[];
   onSelectSingleDocument: (docId: string) => void;
   onToggleDocument: (docId: string) => void;
-  maxFileSizeMb: number;
+  onOpenUploadModal: () => void;
   answerMode: AnswerMode;
+  onChangeMode: (mode: AnswerMode) => void;
   showSourcePassages: boolean;
   isSending: boolean;
   liveAgents: AgentStatusItem[];
   busyAction: string | null;
   errorBanner: string | null;
+  canRetryLast: boolean;
   onDismissError: () => void;
+  onRetryLast: () => void;
   onSendMessage: (question: string, overrideMode?: AnswerMode, images?: ImageUploadInput[]) => void;
   onRegenerateLast: () => void;
   onExplainSimpler: (previousUserQuestion: string) => void;
   onExplainPointWise: (previousUserQuestion: string) => void;
-  onUploadSuccess: (docs: DocumentItem[]) => void;
+  onExplainStepByStep: (previousUserQuestion: string) => void;
   onOpenPdfPage: (target: PdfViewerTarget) => void;
 }
 
-const GENERAL_STARTERS = [
+const CAPABILITY_STARTERS = [
   {
-    label: 'Coding & Debugging',
-    prompt: 'Write a clean Python function to check whether a string is a valid palindrome, ignoring punctuation and case, and explain its time complexity.',
-    icon: Code2,
+    label: 'Teach & Simplify',
+    prompt: 'Explain how transformers and attention mechanisms work using a simple everyday analogy.',
+    icon: GraduationCap,
   },
   {
-    label: 'Math & Calculations',
-    prompt: 'Calculate (125 * 48) + sqrt(144) and solve 2x^2 - 7x + 3 = 0 step by step.',
+    label: 'Calculus & Math Solver',
+    prompt: 'Differentiate f(x) = x^3 * sin(x) and solve 2x^2 - 7x + 3 = 0 step by step.',
     icon: Calculator,
   },
   {
+    label: 'Coding & Debugging',
+    prompt: 'Write a clean Python function to find the longest substring without repeating characters and analyze its complexity.',
+    icon: Code2,
+  },
+  {
     label: 'Live Web Research',
-    prompt: 'Who won the 2024 Nobel Prize in Physics and what scientific contributions earned the award?',
+    prompt: 'Who won the 2024 Nobel Prize in Physics and what breakthroughs earned the award?',
     icon: Globe,
   },
   {
-    label: 'Writing & Reasoning',
-    prompt: 'Break down the key trade-offs between microservices and a modular monolith for a 6-person engineering team.',
-    icon: PenLine,
+    label: 'Vision & Diagrams',
+    prompt: '',
+    action: 'attach_image' as const,
+    subtitle: 'Attach or paste any screenshot, handwritten math, chart, or diagram to analyze.',
+    icon: Eye,
+  },
+  {
+    label: 'Image Generation',
+    prompt: 'Generate an educational isometric illustration of a solar-powered research station orbiting Earth.',
+    icon: Wand2,
   },
 ];
 
@@ -177,25 +195,61 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
+function GeneratedImageCard({ src, alt }: { src: string; alt: string }) {
+  const [broken, setBroken] = useState(false);
+
+  if (broken) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400">
+        <AlertCircle className="h-4 w-4 shrink-0" />
+        <span>Image preview unavailable.</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
+      <img
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onError={() => setBroken(true)}
+        className="max-h-[420px] w-full object-contain"
+      />
+      <a
+        href={src}
+        download={`${alt.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`}
+        className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-slate-800 shadow-xs transition-opacity hover:bg-white dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-100"
+      >
+        <Download className="h-3 w-3" />
+        Download
+      </a>
+    </div>
+  );
+}
+
 export function ChatInterface({
   messages,
   allDocuments,
   selectedDocuments,
   onSelectSingleDocument,
   onToggleDocument,
-  maxFileSizeMb,
+  onOpenUploadModal,
   answerMode,
+  onChangeMode,
   showSourcePassages,
   isSending,
   liveAgents,
   busyAction,
   errorBanner,
+  canRetryLast,
   onDismissError,
+  onRetryLast,
   onSendMessage,
   onRegenerateLast,
   onExplainSimpler,
   onExplainPointWise,
-  onUploadSuccess,
+  onExplainStepByStep,
   onOpenPdfPage,
 }: ChatInterfaceProps) {
   const [input, setInput] = useState('');
@@ -204,6 +258,7 @@ export function ChatInterface({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -314,85 +369,79 @@ export function ChatInterface({
     <div className="flex min-h-0 flex-1 flex-col bg-slate-50 dark:bg-slate-950">
       {/* Main Scrollable Chat & Welcome Viewport */}
       <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-        <div className="mx-auto max-w-4xl">
-          {/* Welcome / Empty Conversation State */}
+        <div className="mx-auto max-w-3xl">
           {messages.length === 0 ? (
-            <div className="py-5 sm:py-8">
+            /* ChatGPT-Like Centered Welcome Canvas */
+            <div className="py-6 sm:py-10">
               <div className="mx-auto max-w-2xl text-center">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-400">
-                  <BookOpenText className="h-6 w-6" />
+                  <Sparkles className="h-6 w-6" />
                 </div>
                 <h1 className="mt-4 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-slate-100">
-                  Multi-Agent AI &amp; PDF Research Assistant
+                  How can I help you today?
                 </h1>
                 <p className="mt-2 text-sm text-slate-600 sm:text-base dark:text-slate-400">
-                  Ask general knowledge, coding, math, or visual image questions directly—or upload PDFs for cited multi-document research.
+                  Ask anything across science, calculus, coding, live web research, vision, or image creation—with optional PDF document analysis.
                 </p>
               </div>
 
-              {/* General AI Starter Capabilities (works even with zero PDFs) */}
-              {selectedDocuments.length === 0 && (
-                <div className="mx-auto mt-7 max-w-2xl">
-                  <div className="mb-2.5 flex items-center justify-between text-xs">
-                    <span className="font-display font-semibold text-slate-700 dark:text-slate-300">
-                      Try General AI Capabilities
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Attach an image or ask any question below
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {GENERAL_STARTERS.map((starter) => {
-                      const Icon = starter.icon;
-                      return (
-                        <button
-                          key={starter.label}
-                          type="button"
-                          disabled={isSending || Boolean(busyAction)}
-                          onClick={() => onSendMessage(starter.prompt)}
-                          className="rounded-xl border border-slate-200 bg-white p-3.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
-                        >
-                          <div className="flex items-center gap-2 font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
-                            <Icon className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                            <span>{starter.label}</span>
-                          </div>
-                          <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                            {starter.prompt}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Drag-and-drop PDF Upload Area */}
-              <div className="mx-auto mt-7 max-w-2xl">
-                <UploadZone maxFileSizeMb={maxFileSizeMb} onUploadSuccess={onUploadSuccess} />
+              {/* 6 Multi-Agent Capability Starters */}
+              <div className="mt-8 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {CAPABILITY_STARTERS.map((starter) => {
+                  const Icon = starter.icon;
+                  return (
+                    <button
+                      key={starter.label}
+                      type="button"
+                      disabled={isSending || Boolean(busyAction)}
+                      onClick={() => {
+                        if (starter.action === 'attach_image') {
+                          imageInputRef.current?.click();
+                          composerInputRef.current?.focus();
+                          return;
+                        }
+                        onSendMessage(starter.prompt);
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
+                    >
+                      <div className="flex items-center gap-2 font-display text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        <Icon className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                        <span>{starter.label}</span>
+                      </div>
+                      <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                        {starter.subtitle || starter.prompt}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Quick Wished-PDF Selector on Welcome Screen */}
+              {/* Quick Optional PDF Switcher (only shown if user already has PDFs in library) */}
               {allDocuments.length > 0 && (
-                <div className="mx-auto mt-7 max-w-2xl">
-                  <div className="mb-2.5 flex items-center justify-between text-xs">
-                    <span className="font-display font-semibold text-slate-700 dark:text-slate-300">
-                      Choose Your PDF to Query
+                <div className="mt-8 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="mb-3 flex items-center justify-between text-xs">
+                    <span className="font-display font-semibold text-slate-800 dark:text-slate-200">
+                      Available Knowledge PDFs
                     </span>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Click a card to focus on that PDF, or check multiple
-                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenUploadModal}
+                      className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                    >
+                      <FileUp className="h-3.5 w-3.5" />
+                      Upload PDF
+                    </button>
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {allDocuments.map((doc) => {
                       const isSelected = selectedDocuments.some((s) => s.id === doc.id);
-
                       return (
                         <div
                           key={doc.id}
-                          className={`flex items-center gap-2.5 rounded-xl border p-3 transition-colors ${
+                          className={`flex items-center gap-2.5 rounded-lg border p-2.5 transition-colors ${
                             isSelected
-                              ? 'border-indigo-500 bg-indigo-50/60 dark:border-indigo-500 dark:bg-indigo-950/40'
-                              : 'border-slate-200 bg-white hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700'
+                              ? 'border-indigo-500 bg-indigo-50/50 dark:border-indigo-500 dark:bg-indigo-950/40'
+                              : 'border-slate-200 bg-slate-50/60 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-indigo-700'
                           }`}
                         >
                           <button
@@ -414,48 +463,46 @@ export function ChatInterface({
                             onClick={() => onSelectSingleDocument(doc.id)}
                             className="min-w-0 flex-1 text-left"
                           >
-                            <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            <div className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
                               {doc.filename}
                             </div>
                             <div className="mt-0.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                               {doc.pageCount} pages
                               {doc.visualPageCount ? ` · ${doc.visualPageCount} visual` : ''}
                               {doc.mathPageCount ? ` · ${doc.mathPageCount} math` : ''}
-                              {' · Ready'}
                             </div>
                           </button>
                         </div>
                       );
                     })}
                   </div>
-                </div>
-              )}
 
-              {/* Document-Grounded Suggested Questions */}
-              {selectedDocuments.length > 0 && suggestedQuestions.length > 0 && (
-                <div className="mx-auto mt-7 max-w-2xl">
-                  <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    <Lightbulb className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    <span>Suggested Questions from Your Selected PDF</span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {suggestedQuestions.map((q, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        disabled={isSending || Boolean(busyAction)}
-                        onClick={() => onSendMessage(q)}
-                        className="rounded-xl border border-slate-200 bg-white p-3.5 text-left text-xs font-medium leading-relaxed text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-900 disabled:opacity-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-indigo-600 dark:hover:bg-indigo-950/30 dark:hover:text-indigo-200"
-                      >
-                        {q}
-                      </button>
-                    ))}
-                  </div>
+                  {selectedDocuments.length > 0 && suggestedQuestions.length > 0 && (
+                    <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
+                      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        <Lightbulb className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                        <span>Suggested questions from selected PDF</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {suggestedQuestions.map((q, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={isSending || Boolean(busyAction)}
+                            onClick={() => onSendMessage(q)}
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs leading-snug text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300 dark:hover:border-indigo-700"
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           ) : (
-            /* Active Conversation Messages */
+            /* Active Conversation Thread */
             <div className="space-y-6">
               {messages.map((msg, idx) => {
                 const isUser = msg.role === 'user';
@@ -497,7 +544,7 @@ export function ChatInterface({
                   );
                 }
 
-                if (!msg.content) return null;
+                if (!msg.content && (!msg.attachments || msg.attachments.length === 0)) return null;
 
                 const validExternalSources = (msg.externalSources || []).filter((s) => isSafeHttpUrl(s.url));
                 const hasCaveats =
@@ -506,13 +553,26 @@ export function ChatInterface({
 
                 return (
                   <div key={msg.id} className="flex justify-start">
-                    <div className="w-full max-w-3xl rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                    <div className="w-full rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
                       {/* Multi-Agent Activity Trace */}
                       {msg.agentTrace && msg.agentTrace.length > 0 && (
                         <AgentActivityPanel agents={msg.agentTrace} live={false} />
                       )}
 
-                      {/* Verified Markdown + KaTeX + Code Answer */}
+                      {/* Generated Images Gallery (from Image Generation Agent) */}
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {msg.attachments.map((att, aIdx) => (
+                            <GeneratedImageCard
+                              key={`${att.url}-${aIdx}`}
+                              src={resolveAttachmentSrc(att.url)}
+                              alt={att.name}
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Markdown + KaTeX Math + Copyable Code Blocks */}
                       <div className="markdown-body text-slate-800 dark:text-slate-200">
                         <ReactMarkdown
                           remarkPlugins={[remarkGfm, remarkMath]}
@@ -549,7 +609,7 @@ export function ChatInterface({
                         </ReactMarkdown>
                       </div>
 
-                      {/* Verification & Uncertainty Notes (shown only when relevant caveats exist) */}
+                      {/* Verification & Uncertainty Notes */}
                       {hasCaveats && msg.verification && (
                         <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                           <div className="flex items-center gap-1.5 font-display font-semibold">
@@ -573,7 +633,7 @@ export function ChatInterface({
                         </div>
                       )}
 
-                      {/* PDF Page References Section */}
+                      {/* PDF Page References */}
                       {msg.sources && msg.sources.length > 0 && (
                         <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
                           <h4 className="flex items-center gap-1.5 font-display text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -615,7 +675,7 @@ export function ChatInterface({
                         </div>
                       )}
 
-                      {/* External Web Sources & Citations Section */}
+                      {/* External Web Sources */}
                       {validExternalSources.length > 0 && (
                         <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800">
                           <h4 className="flex items-center gap-1.5 font-display text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -668,11 +728,11 @@ export function ChatInterface({
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1">
                           <button
                             type="button"
                             onClick={() => handleCopy(msg.id, msg.content)}
-                            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
                           >
                             {copiedId === msg.id ? (
                               <>
@@ -682,7 +742,7 @@ export function ChatInterface({
                             ) : (
                               <>
                                 <Copy className="h-3.5 w-3.5" />
-                                Copy Answer
+                                Copy
                               </>
                             )}
                           </button>
@@ -693,19 +753,27 @@ export function ChatInterface({
                                 type="button"
                                 disabled={isSending || Boolean(busyAction)}
                                 onClick={() => onExplainSimpler(precedingUserMsg.content)}
-                                className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300 whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300 whitespace-nowrap shrink-0"
                               >
                                 <Sparkles className="h-3.5 w-3.5" />
-                                Explain in Simple Words
+                                Simpler
                               </button>
                               <button
                                 type="button"
                                 disabled={isSending || Boolean(busyAction)}
                                 onClick={() => onExplainPointWise(precedingUserMsg.content)}
-                                className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300 whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300 whitespace-nowrap shrink-0"
                               >
                                 <ListChecks className="h-3.5 w-3.5" />
-                                In Points
+                                Point-Wise
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSending || Boolean(busyAction)}
+                                onClick={() => onExplainStepByStep(precedingUserMsg.content)}
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-300 whitespace-nowrap shrink-0"
+                              >
+                                Step-by-Step
                               </button>
                             </>
                           )}
@@ -715,7 +783,7 @@ export function ChatInterface({
                               type="button"
                               disabled={isSending || Boolean(busyAction)}
                               onClick={onRegenerateLast}
-                              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
                             >
                               <RefreshCw className="h-3.5 w-3.5" />
                               Regenerate
@@ -741,12 +809,12 @@ export function ChatInterface({
                     <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
                     <span>
                       {busyAction === 'summarize'
-                        ? 'Reading PDF pages and generating summary with Gemini...'
+                        ? 'Reading PDF pages and generating summary...'
                         : busyAction === 'questions'
-                        ? 'Generating important study questions from your PDF...'
+                        ? 'Generating study questions from your PDF...'
                         : busyAction === 'keypoints'
                         ? 'Extracting key points from your PDF...'
-                        : 'Coordinating adaptive multi-agent analysis...'}
+                        : 'Routing request across AI specialists...'}
                     </span>
                   </div>
                 </div>
@@ -758,27 +826,41 @@ export function ChatInterface({
         </div>
       </div>
 
-      {/* Sticky Bottom Chat Input Box */}
-      <div className="border-t border-slate-200 bg-white px-4 py-3.5 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
+      {/* Sticky Bottom ChatGPT-Style Composer */}
+      <div className="border-t border-slate-200 bg-white px-4 py-3 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
         {errorBanner && (
           <div
             role="alert"
-            className="mx-auto mb-3 flex max-w-4xl items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+            className="mx-auto mb-3 flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
           >
             <div className="flex items-start gap-2.5">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
               <span>{errorBanner}</span>
             </div>
-            <button
-              type="button"
-              onClick={onDismissError}
-              className="shrink-0 font-medium text-red-700 hover:underline dark:text-red-300"
-            >
-              Dismiss
-            </button>
+            <div className="flex shrink-0 items-center gap-3">
+              {canRetryLast && (
+                <button
+                  type="button"
+                  onClick={onRetryLast}
+                  disabled={isSending}
+                  className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onDismissError}
+                className="font-medium text-red-700 hover:underline dark:text-red-300"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
-        <form onSubmit={handleSubmit} className="mx-auto max-w-4xl">
+
+        <form onSubmit={handleSubmit} className="mx-auto max-w-3xl">
           {imageError && (
             <div className="mb-2 flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
               <span>{imageError}</span>
@@ -792,8 +874,9 @@ export function ChatInterface({
             </div>
           )}
 
-          {pendingImages.length > 0 && (
-            <div className="mb-2.5 flex flex-wrap gap-2">
+          {/* Attached Images + Active PDF Context Chips */}
+          {(pendingImages.length > 0 || selectedDocuments.length > 0) && (
+            <div className="mb-2 flex flex-wrap items-center gap-2">
               {pendingImages.map((img, idx) => (
                 <div
                   key={`${img.name}-${idx}`}
@@ -803,13 +886,31 @@ export function ChatInterface({
                     src={img.previewUrl || img.data}
                     alt={img.name}
                     referrerPolicy="no-referrer"
-                    className="h-16 w-16 object-cover"
+                    className="h-14 w-14 object-cover"
                   />
                   <button
                     type="button"
                     onClick={() => setPendingImages((prev) => prev.filter((_, pIdx) => pIdx !== idx))}
                     aria-label={`Remove ${img.name}`}
-                    className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-white transition-colors hover:bg-slate-900"
+                    className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-md bg-slate-900/80 text-white hover:bg-slate-900"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+
+              {selectedDocuments.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200"
+                >
+                  <FileText className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[160px] truncate">{doc.filename}</span>
+                  <button
+                    type="button"
+                    onClick={() => onToggleDocument(doc.id)}
+                    aria-label={`Detach ${doc.filename}`}
+                    className="rounded p-0.5 hover:bg-indigo-100 dark:hover:bg-indigo-900"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -827,19 +928,31 @@ export function ChatInterface({
             className="hidden"
           />
 
-          <div className="flex items-end gap-2 rounded-xl border border-slate-300 bg-slate-50 p-2 focus-within:border-indigo-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:focus-within:border-indigo-400 dark:focus-within:bg-slate-900">
+          <div className="flex items-end gap-1.5 rounded-xl border border-slate-300 bg-slate-50 p-2 focus-within:border-indigo-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:focus-within:border-indigo-400 dark:focus-within:bg-slate-900">
             <button
               type="button"
               onClick={() => imageInputRef.current?.click()}
               disabled={isSending || Boolean(busyAction) || pendingImages.length >= MAX_ATTACHED_IMAGES}
-              title="Attach image for visual analysis (PNG, JPEG, WEBP — or paste image)"
+              title="Attach image (PNG, JPEG, WEBP — or Ctrl+V paste)"
               aria-label="Attach image"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
             >
               <ImagePlus className="h-4 w-4" />
             </button>
 
+            <button
+              type="button"
+              onClick={onOpenUploadModal}
+              disabled={isSending || Boolean(busyAction)}
+              title="Upload PDF document"
+              aria-label="Upload PDF document"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            >
+              <FileUp className="h-4 w-4" />
+            </button>
+
             <textarea
+              ref={composerInputRef}
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -847,41 +960,56 @@ export function ChatInterface({
               onPaste={handlePaste}
               placeholder={
                 pendingImages.length > 0
-                  ? 'Ask a question about the attached image(s)...'
+                  ? 'Ask about the attached image(s)...'
                   : selectedDocuments.length === 0
-                  ? 'Ask anything—coding, math, reasoning, web research, or paste/attach an image...'
+                  ? 'Message Multi-Agent AI — ask anything, solve math, write code, research, or generate images...'
                   : `Ask about ${
                       selectedDocuments.length === 1
                         ? selectedDocuments[0].filename
                         : `${selectedDocuments.length} selected PDFs`
-                    }, or any general AI question...`
+                    }, or ask any general question...`
               }
-              className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
+              className="max-h-36 min-h-[36px] flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
             />
+
             <button
               type="submit"
               disabled={!canSubmit}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <Send className="h-3.5 w-3.5" />
               Send
             </button>
           </div>
 
+          {/* Composer Footer: Style Switcher & Helper Hint */}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-            <span>
-              Adaptive multi-agent AI: general reasoning, coding, vision, math evaluator, PDFs, and live web verification.
-            </span>
-            <span className="tabular-nums">
-              Mode:{' '}
-              {answerMode === 'simple'
-                ? 'Simple Words'
-                : answerMode === 'key_points'
-                ? 'Point-Wise'
-                : answerMode === 'exam'
-                ? 'Exam Answer'
-                : 'Adaptive'}
-            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="mr-1 font-medium text-slate-600 dark:text-slate-300">Style:</span>
+              {(
+                [
+                  { value: 'standard', label: 'Adaptive' },
+                  { value: 'simple', label: 'Simple' },
+                  { value: 'key_points', label: 'Point-Wise' },
+                  { value: 'exam', label: 'Exam' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onChangeMode(opt.value)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    answerMode === opt.value
+                      ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <span>10-Agent AI · Paste images with Ctrl+V</span>
           </div>
         </form>
       </div>
