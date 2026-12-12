@@ -5,14 +5,22 @@ import path from 'path';
 import { PROJECT_ROOT } from '../config/env.js';
 import { db } from '../database/db.js';
 import {
+  AgentStatusItem,
+  ChatAttachmentMeta,
+  ChatImageInput,
+  ExternalSource,
+  VerificationSummary,
+} from '../agents/types.js';
+import {
   AnswerMode,
   GeminiServiceError,
   generateImportantQuestionsFromContent,
   isGeminiConfigured,
   summarizePdfContent,
 } from '../services/gemini.js';
-import { generateId, processPdfFile, sanitizeFilename } from '../services/pdfProcessor.js';
-import { answerQuestionWithRag, invalidateDocumentCache, prepareRagStream, SourceCitation } from '../services/rag.js';
+import { orchestrateResearchAnswer } from '../services/orchestrator.js';
+import { generateId, PageMetadata, processPdfFile, sanitizeFilename } from '../services/pdfProcessor.js';
+import { invalidateDocumentCache, SourceCitation } from '../services/rag.js';
 
 export const UPLOADS_DIR = path.join(PROJECT_ROOT, 'uploads');
 if (!fs.existsSync(UPLOADS_DIR)) {
@@ -61,6 +69,8 @@ interface DocumentRow {
   is_scanned: number;
   suggested_questions: string;
   summary: string | null;
+  visual_page_count?: number;
+  math_page_count?: number;
 }
 
 interface ChatRow {
@@ -80,6 +90,10 @@ interface MessageRow {
   sources: string;
   referenced_document_ids: string;
   timestamp: string;
+  external_sources?: string;
+  agent_trace?: string;
+  verification_summary?: string | null;
+  attachments?: string;
 }
 
 function serializeDocument(row: DocumentRow) {
@@ -99,6 +113,8 @@ function serializeDocument(row: DocumentRow) {
     errorMessage: row.error_message,
     isScanned: Boolean(row.is_scanned),
     suggestedQuestions,
+    visualPageCount: row.visual_page_count ?? 0,
+    mathPageCount: row.math_page_count ?? 0,
   };
 }
 
@@ -122,6 +138,11 @@ function serializeChat(row: ChatRow) {
 function serializeMessage(row: MessageRow) {
   let sources: SourceCitation[] = [];
   let referencedDocumentIds: string[] = [];
+  let externalSources: ExternalSource[] = [];
+  let agentTrace: AgentStatusItem[] = [];
+  let verification: VerificationSummary | undefined;
+  let attachments: ChatAttachmentMeta[] = [];
+
   try {
     sources = JSON.parse(row.sources || '[]');
   } catch {
@@ -132,6 +153,29 @@ function serializeMessage(row: MessageRow) {
   } catch {
     referencedDocumentIds = [];
   }
+  try {
+    externalSources = JSON.parse(row.external_sources || '[]');
+  } catch {
+    externalSources = [];
+  }
+  try {
+    agentTrace = JSON.parse(row.agent_trace || '[]');
+  } catch {
+    agentTrace = [];
+  }
+  if (row.verification_summary) {
+    try {
+      verification = JSON.parse(row.verification_summary) as VerificationSummary;
+    } catch {
+      verification = undefined;
+    }
+  }
+  try {
+    attachments = JSON.parse(row.attachments || '[]');
+  } catch {
+    attachments = [];
+  }
+
   return {
     id: row.id,
     chatId: row.chat_id,
@@ -140,6 +184,10 @@ function serializeMessage(row: MessageRow) {
     sources,
     referencedDocumentIds,
     timestamp: row.timestamp,
+    externalSources,
+    agentTrace,
+    verification,
+    attachments,
   };
 }
 
@@ -150,6 +198,120 @@ function safeResolveUploadPath(storedFilename: string): string | null {
     return null;
   }
   return resolved;
+}
+
+const IMAGE_MIME_ALLOWLIST: Record<string, 'png' | 'jpg' | 'webp'> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+};
+
+function matchesImageMagicBytes(buf: Buffer, ext: 'png' | 'jpg' | 'webp'): boolean {
+  if (buf.length < 12) return false;
+  if (ext === 'png') {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  }
+  if (ext === 'jpg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (ext === 'webp') {
+    return (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function parseAndSaveChatImages(rawImages: unknown): {
+  inputs: ChatImageInput[];
+  meta: ChatAttachmentMeta[];
+} {
+  if (!Array.isArray(rawImages) || rawImages.length === 0) {
+    return { inputs: [], meta: [] };
+  }
+
+  const MAX_IMAGES = 4;
+  const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
+  const inputs: ChatImageInput[] = [];
+  const meta: ChatAttachmentMeta[] = [];
+
+  for (const item of rawImages.slice(0, MAX_IMAGES)) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const rawName = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : 'image';
+    const rawMime = typeof record.mimeType === 'string' ? record.mimeType.trim().toLowerCase() : '';
+    const rawData = typeof record.data === 'string' ? record.data.trim() : '';
+    if (!rawData) continue;
+
+    let detectedMime = rawMime;
+    let base64Payload = rawData;
+    const dataUriMatch = rawData.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+    if (dataUriMatch) {
+      detectedMime = dataUriMatch[1].toLowerCase();
+      base64Payload = dataUriMatch[2];
+    }
+
+    const ext = IMAGE_MIME_ALLOWLIST[detectedMime];
+    if (!ext) {
+      throw new GeminiServiceError(
+        'Only PNG, JPEG, and WEBP image attachments are supported.',
+        400,
+        'UNSUPPORTED_IMAGE'
+      );
+    }
+
+    const buffer = Buffer.from(base64Payload, 'base64');
+    if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) {
+      throw new GeminiServiceError(
+        'Each attached image must be non-empty and under 6 MB.',
+        400,
+        'IMAGE_TOO_LARGE'
+      );
+    }
+
+    if (!matchesImageMagicBytes(buffer, ext)) {
+      throw new GeminiServiceError(
+        `Attached image "${rawName}" does not match a valid ${ext.toUpperCase()} file.`,
+        400,
+        'INVALID_IMAGE'
+      );
+    }
+
+    const safeName = sanitizeFilename(rawName).slice(0, 80) || `image.${ext}`;
+    const storedName = `img_${generateId()}.${ext}`;
+    const targetPath = safeResolveUploadPath(storedName);
+    if (!targetPath) continue;
+
+    fs.writeFileSync(targetPath, buffer);
+    const url = `/api/attachments/${storedName}`;
+    const canonicalMime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+
+    inputs.push({ name: safeName, mimeType: canonicalMime, buffer, url });
+    meta.push({ name: safeName, mimeType: canonicalMime, url });
+  }
+
+  return { inputs, meta };
+}
+
+function cleanupAttachmentsFromRows(rows: Array<{ attachments?: string }>) {
+  for (const row of rows) {
+    if (!row.attachments) continue;
+    try {
+      const items = JSON.parse(row.attachments) as ChatAttachmentMeta[];
+      for (const item of items) {
+        const match = typeof item.url === 'string' ? item.url.match(/^\/api\/attachments\/(img_[0-9a-f-]+\.(?:png|jpg|webp))$/i) : null;
+        if (!match) continue;
+        const resolved = safeResolveUploadPath(match[1]);
+        if (resolved && fs.existsSync(resolved)) {
+          fs.unlinkSync(resolved);
+        }
+      }
+    } catch {
+      // Ignore malformed attachment JSON
+    }
+  }
 }
 
 function sendApiError(res: Response, err: unknown, fallbackStatus = 500) {
@@ -213,15 +375,38 @@ export const apiRouter = express.Router();
 apiRouter.get('/health', (_req: Request, res: Response) => {
   try {
     db.prepare('SELECT 1').get();
+    const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+    const geminiOk = isGeminiConfigured();
     res.json({
       status: 'ok',
       database: 'connected',
-      geminiConfigured: isGeminiConfigured(),
+      geminiConfigured: geminiOk,
+      searchConfigured: geminiOk || Boolean(tavilyKey && tavilyKey !== 'MY_TAVILY_API_KEY'),
+      agentsCount: 6,
       maxFileSizeMb: MAX_FILE_SIZE_MB,
     });
   } catch (err) {
     sendApiError(res, err, 500);
   }
+});
+
+apiRouter.get('/attachments/:filename', (req: Request, res: Response) => {
+  const filename = String(req.params.filename || '');
+  const match = filename.match(/^img_[0-9a-f-]+\.(png|jpg|webp)$/i);
+  if (!match) {
+    res.status(400).json({ error: 'Invalid attachment name.' });
+    return;
+  }
+  const filePath = safeResolveUploadPath(filename);
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Attachment not found.' });
+    return;
+  }
+  const ext = match[1].toLowerCase();
+  res.setHeader('Content-Type', ext === 'jpg' ? 'image/jpeg' : `image/${ext}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.sendFile(filePath);
 });
 
 apiRouter.post('/upload', uploadMiddleware.array('files', 10), async (req: Request, res: Response) => {
@@ -237,8 +422,15 @@ apiRouter.post('/upload', uploadMiddleware.array('files', 10), async (req: Reque
   const insertDoc = db.prepare(`
     INSERT INTO documents (
       id, filename, stored_filename, file_size, page_count,
-      upload_date, processing_status, error_message, is_scanned, suggested_questions
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      upload_date, processing_status, error_message, is_scanned, suggested_questions,
+      visual_page_count, math_page_count
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const insertPageMeta = db.prepare(`
+    INSERT OR REPLACE INTO document_pages (
+      document_id, page_number, has_images, image_count, has_vector_graphics, has_math
+    ) VALUES (?, ?, ?, ?, ?, ?)
   `);
 
   const insertChunk = db.prepare(`
@@ -248,10 +440,21 @@ apiRouter.post('/upload', uploadMiddleware.array('files', 10), async (req: Reque
 
   const saveDocumentWithChunks = db.transaction(
     (
-      docParams: [string, string, string, number, number, string, string, string | null, number, string],
-      chunks: Array<{ pageNumber: number; chunkIndex: number; content: string; embedding: number[] }>
+      docParams: [string, string, string, number, number, string, string, string | null, number, string, number, number],
+      chunks: Array<{ pageNumber: number; chunkIndex: number; content: string; embedding: number[] }>,
+      pageMeta: PageMetadata[]
     ) => {
       insertDoc.run(...docParams);
+      for (const meta of pageMeta) {
+        insertPageMeta.run(
+          docParams[0],
+          meta.pageNumber,
+          meta.hasImages ? 1 : 0,
+          meta.imageCount,
+          meta.hasVectorGraphics ? 1 : 0,
+          meta.hasMath ? 1 : 0
+        );
+      }
       for (const chunk of chunks) {
         insertChunk.run(
           generateId(),
@@ -273,6 +476,8 @@ apiRouter.post('/upload', uploadMiddleware.array('files', 10), async (req: Reque
     try {
       const processed = await processPdfFile(file.path, cleanName);
       const suggestedJson = JSON.stringify(processed.suggestedQuestions);
+      const visualPageCount = processed.pageMetadata.filter((p) => p.hasImages || p.hasVectorGraphics).length;
+      const mathPageCount = processed.pageMetadata.filter((p) => p.hasMath).length;
 
       saveDocumentWithChunks(
         [
@@ -286,8 +491,11 @@ apiRouter.post('/upload', uploadMiddleware.array('files', 10), async (req: Reque
           null,
           processed.isScanned ? 1 : 0,
           suggestedJson,
+          visualPageCount,
+          mathPageCount,
         ],
-        processed.chunks
+        processed.chunks,
+        processed.pageMetadata
       );
 
       const savedRow = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as DocumentRow;
@@ -347,27 +555,29 @@ apiRouter.post('/chat/stream', async (req: Request, res: Response) => {
         ? req.body.mode
         : 'standard';
 
-    if (!question) {
-      res.status(400).json({ error: 'Please enter a question.', code: 'EMPTY_QUESTION' });
+    const { inputs: imageInputs, meta: imageMeta } = parseAndSaveChatImages(req.body?.images);
+
+    if (!question && imageInputs.length === 0) {
+      res.status(400).json({ error: 'Please enter a question or attach an image.', code: 'EMPTY_QUESTION' });
       return;
     }
 
-    if (documentIds.length === 0) {
-      res.status(400).json({ error: 'Please upload and select at least one PDF document first.', code: 'NO_DOCUMENT_SELECTED' });
-      return;
+    const effectiveQuestion = question || 'Analyze the attached image(s) and explain what they show.';
+
+    let validDocIds: string[] = [];
+    if (documentIds.length > 0) {
+      const placeholders = documentIds.map(() => '?').join(',');
+      const readyDocs = db
+        .prepare(`SELECT id FROM documents WHERE id IN (${placeholders}) AND processing_status = 'ready'`)
+        .all(...documentIds) as Array<{ id: string }>;
+
+      if (readyDocs.length === 0) {
+        res.status(400).json({ error: 'None of the selected documents are ready for querying.', code: 'DOCUMENTS_NOT_READY' });
+        return;
+      }
+      validDocIds = readyDocs.map((d) => d.id);
     }
 
-    const placeholders = documentIds.map(() => '?').join(',');
-    const readyDocs = db
-      .prepare(`SELECT id FROM documents WHERE id IN (${placeholders}) AND processing_status = 'ready'`)
-      .all(...documentIds) as Array<{ id: string }>;
-
-    if (readyDocs.length === 0) {
-      res.status(400).json({ error: 'None of the selected documents are ready for querying.', code: 'DOCUMENTS_NOT_READY' });
-      return;
-    }
-
-    const validDocIds = readyDocs.map((d) => d.id);
     const requestedChatId = typeof req.body?.chatId === 'string' && req.body.chatId.trim() ? req.body.chatId : null;
 
     const previousRows = requestedChatId
@@ -376,38 +586,47 @@ apiRouter.post('/chat/stream', async (req: Request, res: Response) => {
           .all(requestedChatId) as Array<{ role: 'user' | 'assistant'; content: string }>)
       : [];
 
-    const { candidateSources, stream } = await prepareRagStream({
-      question,
-      documentIds: validDocIds,
-      history: previousRows,
-      mode,
-    });
-
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Content-Encoding', 'none');
     res.flushHeaders?.();
 
     const sendEvent = (event: string, data: unknown) => {
-      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      if (!res.writableEnded) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
     };
 
-    let fullText = '';
-    if (!stream) {
-      fullText = "I couldn't find sufficient information to answer this question in the uploaded PDF.";
-      sendEvent('delta', { text: fullText });
-    } else {
-      for await (const delta of stream) {
-        fullText += delta;
-        sendEvent('delta', { text: delta });
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
       }
+    }, 8000);
+
+    let result;
+    try {
+      result = await orchestrateResearchAnswer({
+        question: effectiveQuestion,
+        documentIds: validDocIds,
+        images: imageInputs,
+        history: previousRows,
+        mode,
+        uploadsDir: UPLOADS_DIR,
+        onAgentUpdate: (agents) => {
+          sendEvent('agent_status', { agents });
+        },
+      });
+    } finally {
+      clearInterval(heartbeat);
     }
 
-    const finalAnswer = fullText.trim() || "I couldn't find sufficient information to answer this question in the uploaded PDF.";
-    const isInsufficient = finalAnswer
-      .toLowerCase()
-      .includes("couldn't find sufficient information to answer this question in the uploaded pdf");
-    const finalSources = isInsufficient ? [] : candidateSources;
+    // Stream verified answer text cleanly in readable segments
+    const chunkStep = 140;
+    for (let i = 0; i < result.answer.length; i += chunkStep) {
+      sendEvent('delta', { text: result.answer.slice(i, i + chunkStep) });
+    }
 
     const userMsgTime = new Date().toISOString();
     const assistantMsgTime = new Date(Date.now() + 1).toISOString();
@@ -416,32 +635,52 @@ apiRouter.post('/chat/stream', async (req: Request, res: Response) => {
 
     let finalChatId = '';
     const saveTurn = db.transaction(() => {
-      const chat = ensureChatForOperation(requestedChatId, validDocIds, question);
+      const chat = ensureChatForOperation(requestedChatId, validDocIds, effectiveQuestion);
       finalChatId = chat.id;
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(userMsgId, chat.id, 'user', question, '[]', JSON.stringify(validDocIds), userMsgTime);
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        userMsgId,
+        chat.id,
+        'user',
+        effectiveQuestion,
+        '[]',
+        JSON.stringify(validDocIds),
+        userMsgTime,
+        '[]',
+        '[]',
+        null,
+        JSON.stringify(imageMeta)
+      );
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         assistantMsgId,
         chat.id,
         'assistant',
-        finalAnswer,
-        JSON.stringify(finalSources),
+        result.answer,
+        JSON.stringify(result.pdfSources),
         JSON.stringify(validDocIds),
-        assistantMsgTime
+        assistantMsgTime,
+        JSON.stringify(result.externalSources),
+        JSON.stringify(result.agentTrace),
+        result.verification ? JSON.stringify(result.verification) : null,
+        '[]'
       );
 
-      const nextTitle = chat.title === 'New Chat' ? question.slice(0, 60) : chat.title;
+      const nextTitle = chat.title === 'New Chat' ? effectiveQuestion.slice(0, 60) : chat.title;
       db.prepare('UPDATE chats SET title = ?, updated_at = ? WHERE id = ?').run(nextTitle, assistantMsgTime, chat.id);
     });
 
     saveTurn();
 
-    const updatedChat = db.prepare('SELECT * FROM chats WHERE id = ?').get(finalChatId) as ChatRow;
+    const updatedChat = db
+      .prepare(
+        'SELECT c.*, COUNT(m.id) AS message_count FROM chats c LEFT JOIN messages m ON m.chat_id = c.id WHERE c.id = ? GROUP BY c.id'
+      )
+      .get(finalChatId) as ChatRow;
     const userMessage = db.prepare('SELECT * FROM messages WHERE id = ?').get(userMsgId) as MessageRow;
     const assistantMessage = db.prepare('SELECT * FROM messages WHERE id = ?').get(assistantMsgId) as MessageRow;
 
@@ -643,6 +882,10 @@ apiRouter.delete('/chats/:id/messages', (req: Request, res: Response) => {
       res.status(404).json({ error: 'Chat not found.' });
       return;
     }
+    const rows = db.prepare('SELECT attachments FROM messages WHERE chat_id = ?').all(req.params.id) as Array<{
+      attachments?: string;
+    }>;
+    cleanupAttachmentsFromRows(rows);
     db.prepare('DELETE FROM messages WHERE chat_id = ?').run(req.params.id);
     db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), req.params.id);
     res.json({ cleared: true });
@@ -653,11 +896,15 @@ apiRouter.delete('/chats/:id/messages', (req: Request, res: Response) => {
 
 apiRouter.delete('/chats/:id', (req: Request, res: Response) => {
   try {
+    const rows = db.prepare('SELECT attachments FROM messages WHERE chat_id = ?').all(req.params.id) as Array<{
+      attachments?: string;
+    }>;
     const info = db.prepare('DELETE FROM chats WHERE id = ?').run(req.params.id);
     if (info.changes === 0) {
       res.status(404).json({ error: 'Chat not found.' });
       return;
     }
+    cleanupAttachmentsFromRows(rows);
     res.json({ deleted: true });
   } catch (err) {
     sendApiError(res, err);
@@ -666,7 +913,9 @@ apiRouter.delete('/chats/:id', (req: Request, res: Response) => {
 
 apiRouter.delete('/chats', (_req: Request, res: Response) => {
   try {
+    const rows = db.prepare('SELECT attachments FROM messages').all() as Array<{ attachments?: string }>;
     db.prepare('DELETE FROM chats').run();
+    cleanupAttachmentsFromRows(rows);
     res.json({ clearedAll: true });
   } catch (err) {
     sendApiError(res, err);
@@ -706,27 +955,29 @@ apiRouter.post('/chat', async (req: Request, res: Response) => {
         ? req.body.mode
         : 'standard';
 
-    if (!question) {
-      res.status(400).json({ error: 'Please enter a question.', code: 'EMPTY_QUESTION' });
+    const { inputs: imageInputs, meta: imageMeta } = parseAndSaveChatImages(req.body?.images);
+
+    if (!question && imageInputs.length === 0) {
+      res.status(400).json({ error: 'Please enter a question or attach an image.', code: 'EMPTY_QUESTION' });
       return;
     }
 
-    if (documentIds.length === 0) {
-      res.status(400).json({ error: 'Please upload and select at least one PDF document first.', code: 'NO_DOCUMENT_SELECTED' });
-      return;
+    const effectiveQuestion = question || 'Analyze the attached image(s) and explain what they show.';
+
+    let validDocIds: string[] = [];
+    if (documentIds.length > 0) {
+      const placeholders = documentIds.map(() => '?').join(',');
+      const readyDocs = db
+        .prepare(`SELECT id FROM documents WHERE id IN (${placeholders}) AND processing_status = 'ready'`)
+        .all(...documentIds) as Array<{ id: string }>;
+
+      if (readyDocs.length === 0) {
+        res.status(400).json({ error: 'None of the selected documents are ready for querying.', code: 'DOCUMENTS_NOT_READY' });
+        return;
+      }
+      validDocIds = readyDocs.map((d) => d.id);
     }
 
-    const placeholders = documentIds.map(() => '?').join(',');
-    const readyDocs = db
-      .prepare(`SELECT id FROM documents WHERE id IN (${placeholders}) AND processing_status = 'ready'`)
-      .all(...documentIds) as Array<{ id: string }>;
-
-    if (readyDocs.length === 0) {
-      res.status(400).json({ error: 'None of the selected documents are ready for querying.', code: 'DOCUMENTS_NOT_READY' });
-      return;
-    }
-
-    const validDocIds = readyDocs.map((d) => d.id);
     const requestedChatId = typeof req.body?.chatId === 'string' && req.body.chatId.trim() ? req.body.chatId : null;
 
     const previousRows = requestedChatId
@@ -735,11 +986,13 @@ apiRouter.post('/chat', async (req: Request, res: Response) => {
           .all(requestedChatId) as Array<{ role: 'user' | 'assistant'; content: string }>)
       : [];
 
-    const { answer, sources } = await answerQuestionWithRag({
-      question,
+    const result = await orchestrateResearchAnswer({
+      question: effectiveQuestion,
       documentIds: validDocIds,
+      images: imageInputs,
       history: previousRows,
       mode,
+      uploadsDir: UPLOADS_DIR,
     });
 
     const userMsgTime = new Date().toISOString();
@@ -749,27 +1002,42 @@ apiRouter.post('/chat', async (req: Request, res: Response) => {
 
     let finalChatId = '';
     const saveTurn = db.transaction(() => {
-      const chat = ensureChatForOperation(requestedChatId, validDocIds, question);
+      const chat = ensureChatForOperation(requestedChatId, validDocIds, effectiveQuestion);
       finalChatId = chat.id;
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(userMsgId, chat.id, 'user', question, '[]', JSON.stringify(validDocIds), userMsgTime);
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        userMsgId,
+        chat.id,
+        'user',
+        effectiveQuestion,
+        '[]',
+        JSON.stringify(validDocIds),
+        userMsgTime,
+        '[]',
+        '[]',
+        null,
+        JSON.stringify(imageMeta)
+      );
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         assistantMsgId,
         chat.id,
         'assistant',
-        answer,
-        JSON.stringify(sources),
+        result.answer,
+        JSON.stringify(result.pdfSources),
         JSON.stringify(validDocIds),
-        assistantMsgTime
+        assistantMsgTime,
+        JSON.stringify(result.externalSources),
+        JSON.stringify(result.agentTrace),
+        result.verification ? JSON.stringify(result.verification) : null,
+        '[]'
       );
 
-      // Update chat title if it's still "New Chat"
-      const nextTitle = chat.title === 'New Chat' ? question.slice(0, 60) : chat.title;
+      const nextTitle = chat.title === 'New Chat' ? effectiveQuestion.slice(0, 60) : chat.title;
       db.prepare('UPDATE chats SET title = ?, updated_at = ? WHERE id = ?').run(nextTitle, assistantMsgTime, chat.id);
     });
 
@@ -832,28 +1100,46 @@ apiRouter.post('/chat/regenerate', async (req: Request, res: Response) => {
       }
     }
 
-    if (documentIds.length === 0) {
-      res.status(400).json({ error: 'Please select at least one PDF document.' });
-      return;
-    }
-
     const priorHistory = messages
       .slice(0, actualUserIdx)
       .filter((m): m is MessageRow & { role: 'user' | 'assistant' } => m.role === 'user' || m.role === 'assistant')
       .map((m) => ({ role: m.role, content: m.content }));
 
-    const { answer, sources } = await answerQuestionWithRag({
+    const priorImages: ChatImageInput[] = [];
+    if (lastUserMessage.attachments) {
+      try {
+        const storedAtts = JSON.parse(lastUserMessage.attachments) as ChatAttachmentMeta[];
+        for (const att of storedAtts) {
+          const match = att.url?.match(/^\/api\/attachments\/(img_[0-9a-f-]+\.(?:png|jpg|webp))$/i);
+          if (!match) continue;
+          const filePath = safeResolveUploadPath(match[1]);
+          if (filePath && fs.existsSync(filePath)) {
+            priorImages.push({
+              name: att.name,
+              mimeType: att.mimeType,
+              buffer: fs.readFileSync(filePath),
+              url: att.url,
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed attachment JSON
+      }
+    }
+
+    const result = await orchestrateResearchAnswer({
       question: lastUserMessage.content,
       documentIds,
+      images: priorImages,
       history: priorHistory,
       mode,
+      uploadsDir: UPLOADS_DIR,
     });
 
     const newAssistantId = generateId();
     const now = new Date().toISOString();
 
     const replaceAssistant = db.transaction(() => {
-      // Remove any assistant message(s) after the last user message
       const trailingIds = messages.slice(actualUserIdx + 1).map((m) => m.id);
       if (trailingIds.length > 0) {
         const ph = trailingIds.map(() => '?').join(',');
@@ -861,8 +1147,20 @@ apiRouter.post('/chat/regenerate', async (req: Request, res: Response) => {
       }
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(newAssistantId, chat.id, 'assistant', answer, JSON.stringify(sources), JSON.stringify(documentIds), now);
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        newAssistantId,
+        chat.id,
+        'assistant',
+        result.answer,
+        JSON.stringify(result.pdfSources),
+        JSON.stringify(documentIds),
+        now,
+        JSON.stringify(result.externalSources),
+        JSON.stringify(result.agentTrace),
+        result.verification ? JSON.stringify(result.verification) : null,
+        '[]'
+      );
 
       db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chat.id);
     });

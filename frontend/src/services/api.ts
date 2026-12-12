@@ -1,6 +1,6 @@
-import { AnswerMode, ChatMessage, ChatSummary, DocumentItem, HealthStatus } from '../types';
+import { AnswerMode, ChatMessage, ChatSummary, DocumentItem, HealthStatus, ImageUploadInput } from '../types';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 export function apiUrl(path: string): string {
   return `${API_BASE_URL}${path}`;
@@ -182,11 +182,15 @@ export function sendChatQuestion(params: {
   chatId?: string | null;
   question: string;
   documentIds: string[];
+  images?: ImageUploadInput[];
   mode?: AnswerMode;
 }): Promise<{ chat: ChatSummary; userMessage: ChatMessage; assistantMessage: ChatMessage }> {
   return requestJson('/api/chat', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      images: params.images?.map(({ name, mimeType, data }) => ({ name, mimeType, data })),
+    }),
   });
 }
 
@@ -195,9 +199,11 @@ export async function streamChatQuestion(
     chatId?: string | null;
     question: string;
     documentIds: string[];
+    images?: ImageUploadInput[];
     mode?: AnswerMode;
   },
   callbacks: {
+    onAgentUpdate?: (agents: import('../types').AgentStatusItem[]) => void;
     onDelta: (chunkText: string) => void;
     onDone: (result: { chat: ChatSummary; userMessage: ChatMessage; assistantMessage: ChatMessage }) => void;
   }
@@ -207,7 +213,10 @@ export async function streamChatQuestion(
     response = await fetch(apiUrl('/api/chat/stream'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        ...params,
+        images: params.images?.map(({ name, mimeType, data }) => ({ name, mimeType, data })),
+      }),
     });
   } catch {
     throw new ApiError(
@@ -238,40 +247,75 @@ export async function streamChatQuestion(
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let receivedDone = false;
+
+  const processBlock = (rawBlock: string) => {
+    const block = rawBlock.trim();
+    if (!block) return;
+
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of block.split('\n')) {
+      const line = rawLine.replace(/\r$/, '');
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    const dataPayload = dataLines.join('\n');
+    if (!dataPayload) return;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataPayload) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === 'agent_status' && Array.isArray(parsed.agents)) {
+      callbacks.onAgentUpdate?.(parsed.agents as import('../types').AgentStatusItem[]);
+    } else if (eventName === 'delta' && typeof parsed.text === 'string') {
+      callbacks.onDelta(parsed.text);
+    } else if (eventName === 'done') {
+      receivedDone = true;
+      callbacks.onDone(
+        parsed as unknown as { chat: ChatSummary; userMessage: ChatMessage; assistantMessage: ChatMessage }
+      );
+    } else if (eventName === 'error') {
+      throw new ApiError(
+        typeof parsed.error === 'string' ? parsed.error : 'Streaming failed.',
+        500
+      );
+    }
+  };
 
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 
     const blocks = buffer.split('\n\n');
     buffer = blocks.pop() ?? '';
 
     for (const block of blocks) {
-      let eventName = 'message';
-      let dataLine = '';
-      for (const line of block.split('\n')) {
-        if (line.startsWith('event: ')) {
-          eventName = line.slice(7).trim();
-        } else if (line.startsWith('data: ')) {
-          dataLine += line.slice(6);
-        }
-      }
-      if (!dataLine) continue;
-      const parsed = JSON.parse(dataLine) as Record<string, unknown>;
-      if (eventName === 'delta' && typeof parsed.text === 'string') {
-        callbacks.onDelta(parsed.text);
-      } else if (eventName === 'done') {
-        callbacks.onDone(
-          parsed as unknown as { chat: ChatSummary; userMessage: ChatMessage; assistantMessage: ChatMessage }
-        );
-      } else if (eventName === 'error') {
-        throw new ApiError(
-          typeof parsed.error === 'string' ? parsed.error : 'Streaming failed.',
-          500
-        );
-      }
+      processBlock(block);
     }
+  }
+
+  buffer += decoder.decode().replace(/\r\n/g, '\n');
+  if (buffer.trim()) {
+    for (const block of buffer.split('\n\n')) {
+      processBlock(block);
+    }
+  }
+
+  if (!receivedDone) {
+    throw new ApiError(
+      'Streaming response ended before completion.',
+      502,
+      'INCOMPLETE_STREAM'
+    );
   }
 }
 

@@ -16,6 +16,13 @@ export const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
+function ensureColumnExists(table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 export function initializeDatabase(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS documents (
@@ -29,8 +36,23 @@ export function initializeDatabase(): void {
       error_message TEXT,
       is_scanned INTEGER NOT NULL DEFAULT 0,
       suggested_questions TEXT NOT NULL DEFAULT '[]',
-      summary TEXT
+      summary TEXT,
+      visual_page_count INTEGER NOT NULL DEFAULT 0,
+      math_page_count INTEGER NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS document_pages (
+      document_id TEXT NOT NULL,
+      page_number INTEGER NOT NULL,
+      has_images INTEGER NOT NULL DEFAULT 0,
+      image_count INTEGER NOT NULL DEFAULT 0,
+      has_vector_graphics INTEGER NOT NULL DEFAULT 0,
+      has_math INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (document_id, page_number),
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_doc_pages_doc_id ON document_pages(document_id);
 
     CREATE TABLE IF NOT EXISTS document_chunks (
       id TEXT PRIMARY KEY,
@@ -60,11 +82,23 @@ export function initializeDatabase(): void {
       sources TEXT NOT NULL DEFAULT '[]',
       referenced_document_ids TEXT NOT NULL DEFAULT '[]',
       timestamp TEXT NOT NULL,
+      external_sources TEXT NOT NULL DEFAULT '[]',
+      agent_trace TEXT NOT NULL DEFAULT '[]',
+      verification_summary TEXT,
+      attachments TEXT NOT NULL DEFAULT '[]',
       FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
     );
 
     CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
   `);
+
+  // Safe schema upgrades for pre-existing local SQLite databases
+  ensureColumnExists('documents', 'visual_page_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumnExists('documents', 'math_page_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumnExists('messages', 'external_sources', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumnExists('messages', 'agent_trace', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumnExists('messages', 'verification_summary', 'TEXT');
+  ensureColumnExists('messages', 'attachments', "TEXT NOT NULL DEFAULT '[]'");
 }
 
 initializeDatabase();

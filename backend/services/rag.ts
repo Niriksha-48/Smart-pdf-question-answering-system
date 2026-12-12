@@ -123,22 +123,53 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom === 0 ? 0 : dot / denom;
 }
 
-function buildRetrievalQuery(question: string, history: ConversationTurn[]): string {
+const STYLE_REWRITE_REGEX =
+  /\b(simpler|simple words?|easy words?|easier|more\s+simply|plain english|eli5|beginner|points?\s*wise|point-wise|bullet\s*points?|bullets?|in\s+points|as\s+points|to\s+points|numbered\s+list|summar(?:y|ize|ise)\s+(?:of\s+)?(?:this|that|it|above)|(?:small|short|brief)\s+summary|shorter|short|small(?:\s+answer)?|brief(?:ly)?|concise|more\s+detail|elaborate|step\s+by\s+step|\d+\s+(?:sentences?|lines?|words?))\b/i;
+
+const PURE_FOLLOWUP_STYLE_REGEX =
+  /^(?:please\s+)?(?:can\s+you\s+)?(?:could\s+you\s+)?(?:explain|give|make|write|rewrite|keep|convert|summarize|summarise|put|answer|tell|say|show)?\s*(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:it|this|that|above|answer|them|summary)?\s*(?:of\s+(?:it|this|that|above)\s*)?(?:in\s+|with\s+|as\s+|using\s+|to\s+|into\s+)?(?:a\s+)?(?:small|short|brief|concise|simple|easy)?\s*(?:simpler(?:\s+words?)?|simple\s+words?|easy\s+words?|easier|more\s+simply|plain\s+english|eli5|points?\s*wise|point-wise|bullet\s*points?|bullets?|points|numbered\s+list|shorter|short(?:\s+answer)?|small(?:\s+answer)?|brief(?:ly)?|concise(?:ly)?|summar(?:y|ize|ise)|more\s+detail(?:ed)?|in\s+detail|detailed|step\s+by\s+step|examples?|\d+\s+(?:sentences?|lines?|words?))(?:\s+(?:of\s+(?:it|this|that|above)|please))*\s*[.!?]*$/i;
+
+export function isFollowUpStyleCommand(question: string): boolean {
+  const trimmed = question.trim();
+  if (!trimmed || trimmed.length > 100) return false;
+  if (PURE_FOLLOWUP_STYLE_REGEX.test(trimmed)) {
+    return true;
+  }
+  const refersToPrior = /\b(it|this|that|above|previous(?:\s+answer)?|the\s+answer)\b/i.test(trimmed);
+  return refersToPrior && STYLE_REWRITE_REGEX.test(trimmed);
+}
+
+export function buildRetrievalQuery(question: string, history: ConversationTurn[]): string {
   if (history.length === 0) return question;
   const lower = question.toLowerCase();
   const isFollowUp =
-    question.length < 65 ||
-    /\b(it|that|this|they|them|those|these|above|previous|simpler|explain more|example)\b/.test(lower);
+    question.length < 75 ||
+    isFollowUpStyleCommand(question) ||
+    /\b(it|that|this|they|them|those|these|above|previous|simpler|explain more|example|points?\s*wise|bullet)\b/.test(
+      lower
+    );
   if (!isFollowUp) return question;
 
-  const lastUserTurn = [...history].reverse().find((h) => h.role === 'user');
-  if (!lastUserTurn) return question;
-  return `${lastUserTurn.content.slice(0, 200)} — ${question}`;
+  // Walk backwards to find the most recent substantive user question (skipping short style-only commands)
+  const userTurns = history.filter((h) => h.role === 'user');
+  const substantiveUserTurn =
+    [...userTurns].reverse().find((h) => !isFollowUpStyleCommand(h.content)) ||
+    userTurns[userTurns.length - 1];
+
+  const lastAssistantTurn = [...history].reverse().find((h) => h.role === 'assistant');
+
+  if (substantiveUserTurn && lastAssistantTurn) {
+    return `${substantiveUserTurn.content.slice(0, 220)} — ${lastAssistantTurn.content.slice(0, 260)}`;
+  }
+  if (substantiveUserTurn) {
+    return `${substantiveUserTurn.content.slice(0, 240)} — ${question}`;
+  }
+  return question;
 }
 
-function buildSourcesFromChunks(retrievedChunks: RetrievedChunkContext[]): SourceCitation[] {
+export function buildSourcesFromChunks(retrievedChunks: RetrievedChunkContext[]): SourceCitation[] {
   const citationMap = new Map<string, SourceCitation>();
-  for (const chunk of retrievedChunks.slice(0, 5)) {
+  for (const chunk of retrievedChunks.slice(0, 6)) {
     const key = `${chunk.documentId}:${chunk.pageNumber}`;
     if (!citationMap.has(key)) {
       citationMap.set(key, {

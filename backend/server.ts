@@ -15,7 +15,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   // CORS middleware for local dev (e.g., separate frontend on localhost:5173) and API access
   app.use((req: Request, res: Response, next: NextFunction) => {

@@ -203,6 +203,17 @@ export function DocumentPanel({
             </button>
             <button
               type="button"
+              onClick={() => onChangeMode('key_points')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                answerMode === 'key_points'
+                  ? 'bg-white text-indigo-700 shadow-xs dark:bg-slate-700 dark:text-indigo-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Point-Wise
+            </button>
+            <button
+              type="button"
               onClick={() => onChangeMode('exam')}
               className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 answerMode === 'exam'

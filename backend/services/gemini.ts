@@ -12,11 +12,11 @@ export class GeminiServiceError extends Error {
   }
 }
 
-const CHAT_MODEL = 'gemini-3.1-flash-lite';
-const FALLBACK_CHAT_MODEL = 'gemini-4-hydrogen';
+export const CHAT_MODEL = 'gemini-3.1-flash-lite';
+export const FALLBACK_CHAT_MODEL = 'gemini-4-hydrogen';
 const EMBEDDING_MODEL = 'gemini-embedding-2';
 
-function getClient(): GoogleGenAI {
+export function getGeminiClient(timeoutMs = 28000): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new GeminiServiceError(
@@ -32,9 +32,13 @@ function getClient(): GoogleGenAI {
       headers: {
         'User-Agent': 'aistudio-build',
       },
-      timeout: 12000,
+      timeout: timeoutMs,
     },
   });
+}
+
+function getClient(): GoogleGenAI {
+  return getGeminiClient(28000);
 }
 
 export function isGeminiConfigured(): boolean {
@@ -60,7 +64,7 @@ function extractCleanErrorMessage(raw: string): string {
   return raw;
 }
 
-function handleGeminiError(err: unknown): never {
+export function handleGeminiError(err: unknown): never {
   if (err instanceof GeminiServiceError) {
     throw err;
   }
@@ -129,7 +133,7 @@ function isTransientError(err: unknown): boolean {
   );
 }
 
-async function withRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
+export async function withRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -145,7 +149,7 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
   return handleGeminiError(lastError);
 }
 
-async function generateTextWithFallback(
+export async function generateTextWithFallback(
   ai: GoogleGenAI,
   contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'],
   config?: Omit<NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>, 'thinkingConfig'>
@@ -480,7 +484,12 @@ export async function ocrScannedPdfWithGemini(pdfBuffer: Buffer, filename: strin
           },
         },
         {
-          text: `Extract all readable text from every page of this PDF ("${filename}"). Return a JSON array where each element has "pageNumber" (1-indexed integer) and "text" (the extracted text on that page). If no readable text exists on any page, return an empty array [].`,
+          text: `Extract all readable text from every page of this PDF ("${filename}").
+Rules:
+- Preserve headings, paragraphs, bullet lists, and format tables cleanly using Markdown tables.
+- Preserve Greek letters, special symbols, subscripts, superscripts, scientific notation, and mathematical equations using standard LaTeX ($...$ or $$...$$) where appropriate.
+- If a page contains diagrams, charts, or flowcharts with labels, also briefly note "[Diagram/Figure labels: ...]" on that page.
+Return a JSON array where each element has "pageNumber" (1-indexed integer) and "text" (the extracted text on that page). If no readable text exists on any page, return an empty array [].`,
         },
       ],
     },

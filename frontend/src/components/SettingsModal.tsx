@@ -24,6 +24,11 @@ export function SettingsModal({ open, onClose, settings, onUpdateSettings, healt
       desc: 'Breaks down technical concepts into beginner-friendly explanations.',
     },
     {
+      value: 'key_points',
+      label: 'Point-Wise Bullets',
+      desc: 'Organizes explanations into crisp, scannable bullet points.',
+    },
+    {
       value: 'exam',
       label: 'Exam Ready',
       desc: 'Structured introduction, key points, PDF examples, and conclusion for writing exams.',
@@ -164,6 +169,8 @@ export function SettingsModal({ open, onClose, settings, onUpdateSettings, healt
                 <span>SQLite: {health.database}</span>
                 <span aria-hidden="true">·</span>
                 <span>AI Service: {health.geminiConfigured ? 'Configured' : 'Key Required'}</span>
+                <span aria-hidden="true">·</span>
+                <span>Live Search: {health.searchConfigured ? 'Active' : 'Unavailable'}</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">Max PDF Size: {health.maxFileSizeMb} MB</span>
               </div>

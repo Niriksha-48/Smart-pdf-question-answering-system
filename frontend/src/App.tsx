@@ -7,6 +7,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { UploadZone } from './components/UploadZone';
 import {
+  ApiError,
   clearAllChats,
   clearChatMessages,
   createChat,
@@ -18,17 +19,20 @@ import {
   fetchHealth,
   generateStudyContent,
   regenerateAnswer,
+  sendChatQuestion,
   streamChatQuestion,
   summarizeDocuments,
   updateChat,
 } from './services/api';
 import {
+  AgentStatusItem,
   AnswerMode,
   AppSettings,
   ChatMessage,
   ChatSummary,
   DocumentItem,
   HealthStatus,
+  ImageUploadInput,
   PdfViewerTarget,
 } from './types';
 
@@ -41,7 +45,9 @@ function loadInitialSettings(): AppSettings {
       const parsed = JSON.parse(raw) as Partial<AppSettings>;
       return {
         defaultMode:
-          parsed.defaultMode === 'simple' || parsed.defaultMode === 'exam' ? parsed.defaultMode : 'standard',
+          parsed.defaultMode === 'simple' || parsed.defaultMode === 'exam' || parsed.defaultMode === 'key_points'
+            ? parsed.defaultMode
+            : 'standard',
         showSourcePassages: parsed.showSourcePassages !== false,
         theme: parsed.theme === 'dark' ? 'dark' : 'light',
       };
@@ -65,6 +71,7 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const [isSending, setIsSending] = useState(false);
+  const [liveAgents, setLiveAgents] = useState<AgentStatusItem[]>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -297,12 +304,16 @@ export default function App() {
     }
   };
 
-  const handleSendMessage = async (question: string, overrideMode?: AnswerMode) => {
+  const handleSendMessage = async (
+    question: string,
+    overrideMode?: AnswerMode,
+    images?: ImageUploadInput[]
+  ) => {
     setErrorBanner(null);
-    if (selectedDocumentIds.length === 0) {
-      setErrorBanner('Please upload and select at least one PDF document before asking a question.');
-      return;
-    }
+
+    const trimmedQuestion = question.trim();
+    const effectiveDisplayQuestion =
+      trimmedQuestion || (images && images.length > 0 ? 'Analyze the attached image(s) and explain what they show.' : '');
 
     const tempUserId = `temp-user-${Date.now()}`;
     const tempAssistantId = `temp-assistant-${Date.now()}`;
@@ -312,10 +323,15 @@ export default function App() {
       id: tempUserId,
       chatId: activeChatId || 'pending',
       role: 'user',
-      content: question,
+      content: effectiveDisplayQuestion,
       sources: [],
       referencedDocumentIds: selectedDocumentIds,
       timestamp: nowIso,
+      attachments: images?.map((img) => ({
+        name: img.name,
+        mimeType: img.mimeType,
+        url: img.previewUrl || img.data,
+      })),
     };
 
     const optimisticAssistant: ChatMessage = {
@@ -329,18 +345,27 @@ export default function App() {
     };
 
     setMessages((prev) => [...prev, optimisticUser, optimisticAssistant]);
+    setLiveAgents([]);
     setIsSending(true);
+
+    let receivedAnyDelta = false;
+    let streamCompleted = false;
 
     try {
       await streamChatQuestion(
         {
           chatId: activeChatId,
-          question,
+          question: trimmedQuestion,
           documentIds: selectedDocumentIds,
+          images,
           mode: overrideMode || answerMode,
         },
         {
+          onAgentUpdate: (agents) => {
+            setLiveAgents(agents);
+          },
           onDelta: (delta) => {
+            receivedAnyDelta = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === tempAssistantId ? { ...m, content: m.content + delta } : m
@@ -348,6 +373,7 @@ export default function App() {
             );
           },
           onDone: (result) => {
+            streamCompleted = true;
             setActiveChatId(result.chat.id);
             setMessages((prev) =>
               prev.map((m) =>
@@ -363,10 +389,46 @@ export default function App() {
       );
       await refreshChatsList();
     } catch (err) {
+      const canFallbackToJson =
+        !receivedAnyDelta &&
+        !streamCompleted &&
+        (!(err instanceof ApiError) || err.code === 'INCOMPLETE_STREAM' || err.code === 'NETWORK_ERROR' || err.status === 502);
+
+      if (canFallbackToJson) {
+        try {
+          const fallbackResult = await sendChatQuestion({
+            chatId: activeChatId,
+            question: trimmedQuestion,
+            documentIds: selectedDocumentIds,
+            images,
+            mode: overrideMode || answerMode,
+          });
+          setActiveChatId(fallbackResult.chat.id);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempUserId
+                ? fallbackResult.userMessage
+                : m.id === tempAssistantId
+                ? fallbackResult.assistantMessage
+                : m
+            )
+          );
+          await refreshChatsList();
+          return;
+        } catch (fallbackErr) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId));
+          setErrorBanner(
+            fallbackErr instanceof Error ? fallbackErr.message : 'Failed to get an answer from Gemini.'
+          );
+          return;
+        }
+      }
+
       setMessages((prev) => prev.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId));
       setErrorBanner(err instanceof Error ? err.message : 'Failed to get an answer from Gemini.');
     } finally {
       setIsSending(false);
+      setLiveAgents([]);
     }
   };
 
@@ -374,6 +436,13 @@ export default function App() {
     await handleSendMessage(
       `Explain the answer to "${previousUserQuestion}" in simple, easy-to-understand words.`,
       'simple'
+    );
+  };
+
+  const handleExplainPointWise = async (previousUserQuestion: string) => {
+    await handleSendMessage(
+      `Give the answer to "${previousUserQuestion}" clearly point-wise in concise bullet points.`,
+      'key_points'
     );
   };
 
@@ -578,12 +647,14 @@ export default function App() {
           answerMode={answerMode}
           showSourcePassages={settings.showSourcePassages}
           isSending={isSending}
+          liveAgents={liveAgents}
           busyAction={busyAction}
           errorBanner={errorBanner}
           onDismissError={() => setErrorBanner(null)}
           onSendMessage={handleSendMessage}
           onRegenerateLast={handleRegenerateLast}
           onExplainSimpler={handleExplainSimpler}
+          onExplainPointWise={handleExplainPointWise}
           onUploadSuccess={handleUploadSuccess}
           onOpenPdfPage={setPdfViewerTarget}
         />
