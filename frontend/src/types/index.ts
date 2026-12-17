@@ -80,6 +80,73 @@ export interface SourceCitation {
   score: number;
 }
 
+export type VisualIntentKind =
+  | 'image'
+  | 'graph'
+  | 'technical_diagram'
+  | 'visual_explanation';
+
+export type DiagramCategory =
+  | 'flowchart'
+  | 'data_structure'
+  | 'binary_tree'
+  | 'network'
+  | 'uml'
+  | 'system_architecture'
+  | 'er_diagram'
+  | 'agent_workflow'
+  | 'block_diagram'
+  | 'circuit'
+  | 'educational';
+
+export interface GraphSeries {
+  name: string;
+  expression?: string;
+  color?: string;
+  type?: 'line' | 'bar' | 'scatter';
+  points: Array<{ x: number | string; y: number | null }>;
+}
+
+export interface GraphVisualArtifact {
+  id: string;
+  kind: 'graph';
+  chartType: 'function' | 'line' | 'bar' | 'scatter';
+  title: string;
+  subtitle?: string;
+  xLabel: string;
+  yLabel: string;
+  xDomain?: [number, number];
+  yDomain?: [number, number];
+  series: GraphSeries[];
+  keyPoints?: Array<{ label: string; x: number; y: number }>;
+}
+
+export interface DiagramVisualArtifact {
+  id: string;
+  kind: 'diagram';
+  diagramFormat: 'mermaid' | 'svg';
+  diagramCategory: DiagramCategory;
+  title: string;
+  subtitle?: string;
+  code: string;
+}
+
+export interface GeneratedImageVisualArtifact {
+  id: string;
+  kind: 'image';
+  title: string;
+  prompt: string;
+  url: string;
+  mimeType: string;
+  aspectRatio?: string;
+  model: string;
+}
+
+export type VisualArtifact =
+  | GraphVisualArtifact
+  | DiagramVisualArtifact
+  | GeneratedImageVisualArtifact;
+
 export interface ChatMessage {
   id: string;
   chatId: string;
@@ -92,6 +159,7 @@ export interface ChatMessage {
   agentTrace?: AgentStatusItem[];
   verification?: VerificationSummary;
   attachments?: ChatAttachmentMeta[];
+  visuals?: VisualArtifact[];
 }
 
 export interface ChatSummary {

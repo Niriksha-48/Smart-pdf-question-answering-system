@@ -27,11 +27,66 @@ import { runVerificationAgent } from '../agents/verificationAgent.js';
 import { detectMathInText } from './pdfProcessor.js';
 import { isFollowUpStyleCommand } from './rag.js';
 
+const VISUAL_INSPECTION_REGEX =
+  /\b(explain|analy[sz]e|describe|read|interpret|inspect|what\s+does)\s+(?:this|the|my|that|uploaded|attached)?\s*(?:uploaded\s+|attached\s+)?(diagram|figure|fig\.?|chart|graph|plot|flowchart|image|screenshot|photo|picture|visual|schematic)\b/i;
+
 const VISUAL_INTENT_REGEX =
   /\b(diagram|figure|fig\.?|chart|graph|plot|flowchart|architecture|schematic|image|images|illustration|drawing|visual|map|circuit|labels?|axes|axis|curve|topology|workflow|screenshot|photo|picture|attached\s+image)\b/i;
 
+const GRAPH_GENERATION_REGEX =
+  /\b(?:(?:draw|plot|graph|sketch|show|generate|create|visualize|render|make)\s+(?:me\s+)?(?:the\s+|a\s+|an\s+)?(?:(?:mathematical|function|coordinate|line|bar|scatter|2d)\s+)?(?:graph|plot|chart|curve|wave|parabola|hyperbola|histogram)\b|\bplot\s+(?:this|the|my|y\s*=|f\s*\(\s*x\s*\)\s*=|sin|cos|tan|log|ln|e\^|x\^|equation|function|formula|data)\b|\b(?:sine\s+wave|cosine\s+wave|tangent\s+curve|graph\s+of\s+(?:y\s*=|f\s*\(|sin|cos|tan|x))\b|\bgenerate\s+a\s+(?:graph|chart|plot)\s+(?:using|from|for|with)\s+(?:this|the|my)\s+data\b)/i;
+
+const TECHNICAL_DIAGRAM_REGEX =
+  /\b(?:flowchart|flow\s+chart|binary\s+tree|bst\b|avl\s+tree|linked\s+list|data\s+structure\s+diagram|network\s+architecture|network\s+topology|uml\s+(?:diagram|class|sequence|state)|class\s+diagram|sequence\s+diagram|state\s+diagram|system\s+architecture|er\s+diagram|entity[- ]relationship\s+diagram|ai\s+agent\s+workflow|agent\s+workflow|multi[- ]agent\s+workflow|block\s+diagram|circuit\s+diagram|logic\s+gate\s+diagram|architecture\s+diagram|structure\s+of\s+a\s+computer|computer\s+architecture|von\s+neumann\s+(?:architecture|diagram))\b/i;
+
+const VISUAL_EXPLANATION_DIAGRAM_REGEX =
+  /\b(?:(?:show|draw|create|generate|make|convert|turn|build)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,4}(?:diagram|flowchart|flow\s+chart|schematic|visual\s+explanation|concept\s+map|mind\s+map|architecture)\b|\bconvert\s+(?:this|the|my)?\s*(?:pdf|chapter|section|text|explanation|notes)?\s*(?:explanation\s+)?into\s+(?:a\s+|an\s+)?(?:flowchart|diagram|chart|visual)\b|\b(?:human\s+heart|water\s+cycle|plant\s+cell|animal\s+cell|photosynthesis|neuron|digestive\s+system|respiratory\s+system)\s+diagram\b|\bexplain\s+[\w\s]{2,40}\s+visually\b)/i;
+
 const IMAGE_GENERATION_REGEX =
-  /\b(?:generate|create|draw|make|design|render|produce|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:[\w-]+\s+){0,3}(?:image|picture|illustration|artwork|poster|logo|icon|portrait|wallpaper|diagram\s+image|graphic|photo)\b/i;
+  /\b(?:generate|create|draw|make|design|render|produce|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:[\w-]+\s+){0,4}(?:image|picture|illustration|artwork|poster|logo|icon|portrait|wallpaper|graphic|photo|rendering|scene)\b/i;
+
+export function detectVisualGenerationIntent(
+  question: string,
+  hasUploadedImages: boolean
+): import('../agents/types.js').VisualIntentKind | undefined {
+  if (hasUploadedImages) return undefined;
+  const q = question.trim();
+
+  // If the user is asking to explain/analyze an already uploaded diagram/image (not create a new one), route to Vision Agent
+  if (
+    VISUAL_INSPECTION_REGEX.test(q) &&
+    !/\b(generate|create|draw|plot|convert|make|render|build)\b/i.test(q)
+  ) {
+    return undefined;
+  }
+
+  // 1. Mathematical Graphs & Data Charts (highest priority so equations never go to raster image gen)
+  if (GRAPH_GENERATION_REGEX.test(q)) {
+    return 'graph';
+  }
+
+  // 2. Explicit Structured Technical Diagrams (Mermaid / Circuit SVG)
+  if (
+    TECHNICAL_DIAGRAM_REGEX.test(q) &&
+    (/\b(show|draw|create|generate|make|build|convert|diagram|flowchart|plot|visualize|give|design|illustrate)\b/i.test(q) ||
+      /\b(flowchart|diagram|tree|architecture|workflow|schematic)\b/i.test(q)) &&
+    !/\b(?:generate|create|render|paint)\s+(?:an?\s+)?(?:realistic\s+|3d\s+|photorealistic\s+)?(?:image|photo|artwork|illustration)\b/i.test(q)
+  ) {
+    return 'technical_diagram';
+  }
+
+  // 3. Actual Raster Image Generation (illustrations, scenes, solar system image, artwork, logos)
+  if (IMAGE_GENERATION_REGEX.test(q) && !/\b(flowchart|uml|er\s+diagram|binary\s+tree|circuit\s+diagram)\b/i.test(q)) {
+    return 'image';
+  }
+
+  // 4. Visual Explanations / Educational Diagrams (human heart diagram, water cycle diagram, PDF-to-flowchart, chapter diagram)
+  if (VISUAL_EXPLANATION_DIAGRAM_REGEX.test(q)) {
+    return 'visual_explanation';
+  }
+
+  return undefined;
+}
 
 const MATH_INTENT_REGEX =
   /\b(equation|equations|formula|formulas|solve|derive|derivation|calculate|compute|integral|integrate|derivative|differentiate|partial\s+derivative|limit|limits|matrix|matrices|determinant|inverse|eigenvalue|eigenvector|vector|cross\s+product|dot\s+product|theorem|proof|greek|symbol|symbols|notation|coefficient|variance|standard\s+deviation|median|mean|gradient|summation|probability|permutation|combination|binomial|poisson|normal\s+distribution|latex|exponent|subscript|superscript|quadratic|polynomial|factor|expand|simplify|factorial|logarithm|trigonometry|sine|cosine|tangent|sin|cos|tan|percentage|convert\s+\d+)\b|\d+(?:\.\d+)?\s*%\s+of\s+\d+|\d+\s*[+\-*/^×÷]\s*\d+/i;
@@ -64,7 +119,7 @@ const GENERAL_CONCEPT_REGEX =
   /^(?:hi|hello|hey|thanks|thank\s+you|explain|what\s+(?:is|are|was|were)|who\s+(?:is|was|are|invented|discovered|wrote)|when\s+(?:did|was)|where\s+(?:is|are)|how\s+(?:many|much|do|does|can|to|far|tall|old)|why\s+(?:is|are|do|does)|define|name\s+(?:the|some)|convert|give\s+(?:me\s+)?(?:a|the)|difference\s+between)\b/i;
 
 const PDF_OVERVIEW_REGEX =
-  /\b(summar(?:y|ize|ise)|overview|gist|abstract|main\s+points?|key\s+points?|important\s+points?|takeaways?|highlights?|what\s+is\s+(?:this|it|the\s+(?:pdf|doc(?:ument)?|file|paper|notes?))\s+about|explain\s+(?:this|the\s+(?:pdf|doc(?:ument)?|file|paper|notes?))(?:\s+to\s+me)?)\b/i;
+  /\b(summar(?:y|ize|ise)|overview|gist|abstract|main\s+points?|key\s+points?|important\s+points?|takeaways?|highlights?|what\s+is\s+(?:this|it|the\s+(?:pdf|doc(?:ument)?|file|paper|notes?))\s+about|explain\s+(?:this|the\s+(?:pdf|doc(?:ument)?|file|paper|notes?))(?:\s+to\s+me)?|from\s+this\s+chapter|this\s+pdf\s+explanation)\b/i;
 
 const SHORT_LENGTH_REGEX =
   /\b(short\s+answer|keep\s+it\s+short|brief(?:ly)?|concise(?:ly)?|tldr|tl;dr|one[- ]liner|in\s+(?:a\s+few|1|one|2|two|3|three|4|four)\s+(?:words?|sentences?|lines?)|under\s+\d+\s+words?|just\s+the\s+answer|shortly|(?:small|short|brief|quick)\s+(?:summary|answer|explanation|overview)|in\s+small)\b/i;
@@ -73,7 +128,7 @@ const DETAILED_LENGTH_REGEX =
   /\b(detail|detailed|in[- ]depth|comprehensive|elaborate|thorough(?:ly)?|step[- ]by[- ]step|step\s+by\s+step|deep\s+dive|long\s+answer|explain\s+fully|full\s+explanation|with\s+examples?)\b/i;
 
 const SIMPLE_EXCLUDED_REGEX =
-  /\b(detail|detailed|in[- ]depth|comprehensive|elaborate|compare|contrast|versus|vs\.?|pros\s+and\s+cons|research|sources?|citations?|websites?|latest|current|news|2024|2025|2026|2027|step[- ]by[- ]step|step\s+by\s+step|derive|derivation|proof|examples?|analog(?:y|ies)|summarize|summary|outline|essay|report|diagram|flowchart|chart|graph|all\s+about|everything\s+about)\b/i;
+  /\b(detail|detailed|in[- ]depth|comprehensive|elaborate|compare|contrast|versus|vs\.?|pros\s+and\s+cons|research|sources?|citations?|websites?|latest|current|news|2024|2025|2026|2027|step[- ]by[- ]step|step\s+by\s+step|derive|derivation|proof|examples?|analog(?:y|ies)|summarize|summary|outline|essay|report|diagram|flowchart|chart|graph|plot|all\s+about|everything\s+about)\b/i;
 
 function detectRequestedLength(question: string): {
   requestedLength: 'short' | 'detailed' | 'auto';
@@ -115,17 +170,18 @@ function isSimpleDirectQuestion(
   codingIntent: boolean,
   writingIntent: boolean,
   logicIntent: boolean,
-  imageGenIntent: boolean,
+  visualGenKind: import('../agents/types.js').VisualIntentKind | undefined,
   requestedLength: 'short' | 'detailed' | 'auto'
 ): boolean {
   if (requestedLength === 'detailed') return false;
+  if (visualGenKind) return false;
   if (requestedLength === 'short') {
-    return !hasUploadedImages && !codingIntent && !writingIntent && !imageGenIntent;
+    return !hasUploadedImages && !codingIntent && !writingIntent;
   }
 
   const trimmed = question.trim();
   if (!trimmed || hasUploadedImages || isPureStyleFollowUp) return false;
-  if (codingIntent || writingIntent || logicIntent || imageGenIntent) return false;
+  if (codingIntent || writingIntent || logicIntent) return false;
   if (trimmed.length > 130) return false;
 
   const words = trimmed.split(/\s+/).filter(Boolean);
@@ -158,19 +214,19 @@ function classifyQuestionIntent(
   teachingIntent: boolean;
   writingIntent: boolean;
   logicIntent: boolean;
-  imageGenIntent: boolean;
+  visualGenKind?: import('../agents/types.js').VisualIntentKind;
   explicitPdfIntent: boolean;
   explicitWebIntent: boolean;
   entityFactLookup: boolean;
   hybridWebIntent: boolean;
 } {
-  const imageGenIntent =
-    !hasUploadedImages &&
-    !EXPLICIT_PDF_REGEX.test(question) &&
-    IMAGE_GENERATION_REGEX.test(question);
+  const visualGenKind = detectVisualGenerationIntent(question, hasUploadedImages);
+  const imageGenIntent = Boolean(visualGenKind);
 
   const visualIntent = hasUploadedImages || (!imageGenIntent && VISUAL_INTENT_REGEX.test(question));
-  const mathIntent = !imageGenIntent && (MATH_INTENT_REGEX.test(question) || detectMathInText(question));
+  const mathIntent =
+    (!imageGenIntent || visualGenKind === 'graph') &&
+    (MATH_INTENT_REGEX.test(question) || detectMathInText(question));
   const codingIntent = !imageGenIntent && CODING_INTENT_REGEX.test(question);
   const writingIntent = !imageGenIntent && WRITING_INTENT_REGEX.test(question);
   const logicIntent = !imageGenIntent && LOGIC_INTENT_REGEX.test(question);
@@ -185,9 +241,8 @@ function classifyQuestionIntent(
   const isPdfOverviewQuery =
     hasDocuments &&
     !hasUploadedImages &&
-    !imageGenIntent &&
     PDF_OVERVIEW_REGEX.test(question) &&
-    (explicitPdfIntent || !hasPriorAssistantTurn || /\b(pdf|doc(?:ument)?|file|paper|notes?)\b/i.test(question));
+    (explicitPdfIntent || !hasPriorAssistantTurn || /\b(pdf|doc(?:ument)?|file|paper|notes?|chapter)\b/i.test(question));
 
   const { requestedLength, lengthConstraint } = detectRequestedLength(question);
 
@@ -198,7 +253,7 @@ function classifyQuestionIntent(
     codingIntent,
     writingIntent,
     logicIntent,
-    imageGenIntent,
+    visualGenKind,
     requestedLength
   );
 
@@ -210,7 +265,9 @@ function classifyQuestionIntent(
       : 'intermediate';
 
   let questionType: QuestionTaskType = 'general_knowledge';
-  if (imageGenIntent) questionType = 'image_generation';
+  if (visualGenKind === 'graph') questionType = 'graph_generation';
+  else if (visualGenKind === 'technical_diagram' || visualGenKind === 'visual_explanation') questionType = 'diagram_generation';
+  else if (visualGenKind === 'image') questionType = 'image_generation';
   else if (hasUploadedImages && mathIntent) questionType = 'mathematical';
   else if (hasUploadedImages || (hasDocuments && visualIntent)) questionType = 'visual';
   else if (mathIntent) questionType = 'mathematical';
@@ -229,7 +286,10 @@ function classifyQuestionIntent(
     !explicitPdfIntent &&
     !isPdfOverviewQuery &&
     !visualIntent &&
-    (imageGenIntent || codingIntent || writingIntent || (isPureStyleFollowUp && !priorAssistantUsedPdf));
+    ((imageGenIntent && !explicitPdfIntent && !isPdfOverviewQuery) ||
+      codingIntent ||
+      writingIntent ||
+      (isPureStyleFollowUp && !priorAssistantUsedPdf));
 
   const needsPdf = hasDocuments && !skipPdfForStandaloneGeneral;
 
@@ -246,6 +306,7 @@ function classifyQuestionIntent(
       requestedLength,
       lengthConstraint,
       difficultyLevel,
+      visualIntentKind: visualGenKind,
       needsPdf,
       needsTeaching,
       needsVision: visualIntent,
@@ -271,7 +332,7 @@ function classifyQuestionIntent(
     teachingIntent,
     writingIntent,
     logicIntent,
-    imageGenIntent,
+    visualGenKind,
     explicitPdfIntent,
     explicitWebIntent,
     entityFactLookup,
@@ -290,7 +351,7 @@ function createInitialAgentStates(): AgentStatusItem[] {
     { id: 'coding', label: 'Coding Assistant', status: 'pending' },
     { id: 'reasoning_planning', label: 'Reasoning & Planning', status: 'pending' },
     { id: 'verification', label: 'Verification', status: 'pending' },
-    { id: 'image_generation', label: 'Image Generation', status: 'pending' },
+    { id: 'image_generation', label: 'Visual Intelligence', status: 'pending' },
   ];
 }
 
@@ -298,7 +359,7 @@ function createInitialAgentStates(): AgentStatusItem[] {
  * Agent 1: Main Orchestrator Agent
  * Intelligently classifies each request, creates a task plan, selects ONLY the relevant
  * specialist agents out of the 10-agent team, executes independent agents concurrently,
- * and coordinates verified final output.
+ * and coordinates verified final output including Visual Intelligence (graphs, diagrams, images).
  */
 export async function orchestrateResearchAnswer(input: OrchestratorInput): Promise<OrchestratorResult> {
   const tOrchestratorStart = Date.now();
@@ -344,7 +405,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     teachingIntent,
     writingIntent,
     logicIntent,
-    imageGenIntent,
+    visualGenKind,
     explicitPdfIntent,
     explicitWebIntent,
     entityFactLookup,
@@ -359,112 +420,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     mode
   );
 
-  // Fast-path: Image Generation request
-  if (plan.needsImageGeneration) {
-    setAgentStatus(
-      'orchestrator',
-      'completed',
-      'Routed directly to Image Generation Agent',
-      Date.now() - tOrchestratorStart
-    );
-    const skipIds: AgentId[] = [
-      'pdf_understanding',
-      'teaching',
-      'math_equation',
-      'image_vision',
-      'internet_research',
-      'coding',
-      'verification',
-    ];
-    for (const id of skipIds) {
-      setAgentStatus(id, 'skipped', 'Not needed for image generation');
-    }
-
-    const tImg = Date.now();
-    setAgentStatus('image_generation', 'running', 'Generating image from prompt...');
-    const imageGenerationFinding = await runImageGenerationAgent({ question, uploadsDir });
-    setAgentStatus(
-      'image_generation',
-      imageGenerationFinding.generated ? 'completed' : 'unavailable',
-      imageGenerationFinding.summaryNote,
-      Date.now() - tImg
-    );
-
-    const tReason = Date.now();
-    setAgentStatus('reasoning_planning', 'running', 'Preparing response...');
-    const answer = await runReasoningAnalysisAgent({
-      question,
-      history,
-      mode,
-      plan,
-      pdfFinding: {
-        executed: false,
-        chunks: [],
-        sources: [],
-        maxScore: 0,
-        hasStrongEvidence: false,
-        hasPartialEvidence: false,
-        visualPages: [],
-        mathPages: [],
-        documentSummaries: [],
-        summaryNote: 'Skipped.',
-      },
-      visionFinding: {
-        executed: false,
-        visualsFound: false,
-        items: [],
-        analyzedPages: [],
-        summaryNote: 'Skipped.',
-      },
-      mathFinding: {
-        executed: false,
-        hasMath: false,
-        equations: [],
-        computedChecks: [],
-        markdownSummary: '',
-        summaryNote: 'Skipped.',
-      },
-      internetFinding: {
-        executed: false,
-        available: false,
-        provider: 'none',
-        searchQueries: [],
-        researchSummary: '',
-        sources: [],
-      },
-      imageGenerationFinding,
-      hasUploadedImages: false,
-    });
-    setAgentStatus('reasoning_planning', 'completed', 'Prepared image response', Date.now() - tReason);
-
-    return {
-      answer,
-      pdfSources: [],
-      externalSources: [],
-      generatedImages: imageGenerationFinding.images,
-      agentTrace: agents.map((a) => ({ ...a })),
-      visionFinding: {
-        executed: false,
-        visualsFound: false,
-        items: [],
-        analyzedPages: [],
-        summaryNote: 'Skipped.',
-      },
-      mathFinding: {
-        executed: false,
-        hasMath: false,
-        equations: [],
-        computedChecks: [],
-        markdownSummary: '',
-        summaryNote: 'Skipped.',
-      },
-    };
-  }
-
-  // Mark Image Generation skipped for all non-image-generation prompts
-  setAgentStatus('image_generation', 'skipped', 'No image generation requested');
-
-  // Stage 1A: Agent 2 (PDF Understanding) — only when PDFs are attached & relevant
+  // Stage 1A: Agent 2 (PDF Understanding) — runs first whenever PDFs are attached & relevant (including PDF-to-flowchart / PDF equation plotting)
   let pdfFinding: PdfFinding;
   if (plan.needsPdf) {
     const t0 = Date.now();
@@ -473,7 +429,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
       question,
       documentIds,
       history,
-      isOverviewRequest: isPdfOverviewQuery,
+      isOverviewRequest: isPdfOverviewQuery || Boolean(visualGenKind && explicitPdfIntent),
     });
 
     if (
@@ -520,29 +476,32 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
   const shouldRunVision =
     hasUploadedImages ||
     (plan.needsPdf &&
+      !visualGenKind &&
       !isPureStyleFollowUp &&
       !isSimpleQuestion &&
       (visualIntent || (hasRelevantVisualPages && !pdfFinding.hasStrongEvidence))) ||
-    (plan.needsPdf && visualIntent);
+    (plan.needsPdf && !visualGenKind && visualIntent);
 
   const retrievedTextSample = pdfFinding.chunks.map((c) => c.content).join('\n');
   const pdfHasMathSignals = pdfFinding.mathPages.length > 0 || detectMathInText(retrievedTextSample);
   const shouldRunMath =
     !isPureStyleFollowUp &&
+    (!visualGenKind || (visualGenKind === 'graph' && plan.needsPdf)) &&
     (mathIntent ||
       (plan.needsPdf &&
         pdfFinding.hasPartialEvidence &&
         pdfHasMathSignals &&
-        /\b(explain|what|how|calculate|solve|formula|equation|variable|symbol|derive)\b/i.test(question)));
+        /\b(explain|what|how|calculate|solve|formula|equation|variable|symbol|derive|plot|graph)\b/i.test(question)));
 
   const shouldRunTeaching =
+    !visualGenKind &&
     !codingIntent &&
     !isSimpleQuestion &&
     (teachingIntent ||
       (plan.needsPdf && mode === 'simple') ||
       (plan.needsPdf && isPdfOverviewQuery && /\b(explain|easy|simple|understand)\b/i.test(question)));
 
-  const shouldRunCoding = codingIntent && !isPureStyleFollowUp;
+  const shouldRunCoding = !visualGenKind && codingIntent && !isPureStyleFollowUp;
 
   const isStandaloneGeneralTask =
     !hasUploadedImages &&
@@ -550,7 +509,8 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     !explicitWebIntent &&
     !entityFactLookup &&
     !explicitPdfIntent &&
-    (isSimpleQuestion ||
+    (Boolean(visualGenKind) ||
+      isSimpleQuestion ||
       codingIntent ||
       teachingIntent ||
       writingIntent ||
@@ -561,10 +521,12 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
   const pdfMissingRequestedInfo =
     plan.needsPdf &&
     !isPdfOverviewQuery &&
+    !visualGenKind &&
     !pdfFinding.hasStrongEvidence &&
     (explicitPdfIntent || (!isStandaloneGeneralTask && !isSimpleQuestion));
 
   const shouldRunWeb =
+    !visualGenKind &&
     !isPureStyleFollowUp &&
     !isPdfOverviewQuery &&
     (explicitWebIntent ||
@@ -578,17 +540,21 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
         !isSimpleQuestion &&
         question.split(/\s+/).length >= 3));
 
+  const shouldRunVisualGeneration = Boolean(visualGenKind);
+
   plan.needsVision = shouldRunVision;
   plan.needsMath = shouldRunMath;
   plan.needsTeaching = shouldRunTeaching;
   plan.needsCoding = shouldRunCoding;
   plan.needsWebSearch = shouldRunWeb;
+  plan.needsImageGeneration = shouldRunVisualGeneration;
   plan.needsVerification = Boolean(
-    shouldRunMath ||
-      shouldRunCoding ||
-      shouldRunWeb ||
-      (plan.needsPdf && pdfFinding.hasPartialEvidence && !isSimpleQuestion) ||
-      hasUploadedImages
+    !shouldRunVisualGeneration &&
+      (shouldRunMath ||
+        shouldRunCoding ||
+        shouldRunWeb ||
+        (plan.needsPdf && pdfFinding.hasPartialEvidence && !isSimpleQuestion) ||
+        hasUploadedImages)
   );
 
   const activeSpecialists: string[] = [];
@@ -598,6 +564,15 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
   if (shouldRunVision) activeSpecialists.push('Vision');
   if (shouldRunWeb) activeSpecialists.push('Research');
   if (shouldRunCoding) activeSpecialists.push('Coding');
+  if (shouldRunVisualGeneration) {
+    activeSpecialists.push(
+      visualGenKind === 'graph'
+        ? 'Graph Plotting'
+        : visualGenKind === 'technical_diagram' || visualGenKind === 'visual_explanation'
+        ? 'Diagram Generation'
+        : 'Image Generation'
+    );
+  }
   activeSpecialists.push('Reasoning');
   if (plan.needsVerification) activeSpecialists.push('Verification');
 
@@ -610,6 +585,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
 
   // Stage 1B: Concurrent specialized agents
   let teachingFinding: TeachingFinding | undefined;
+  let imageGenerationFinding: ImageGenerationFinding | undefined;
   let visionFinding: VisionFinding = {
     executed: false,
     visualsFound: false,
@@ -812,12 +788,57 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     setAgentStatus('coding', 'skipped', 'No programming or debugging request');
   }
 
+  // Visual Intelligence Agent (Graphs, Technical Diagrams, Educational SVGs, AI Images)
+  if (shouldRunVisualGeneration && visualGenKind) {
+    const tVis = Date.now();
+    const runningDetail =
+      visualGenKind === 'graph'
+        ? 'Computing mathematical curve / chart coordinates...'
+        : visualGenKind === 'technical_diagram' || visualGenKind === 'visual_explanation'
+        ? 'Generating structured technical / educational diagram...'
+        : 'Generating visual illustration via Gemini...';
+    setAgentStatus('image_generation', 'running', runningDetail);
+    try {
+      imageGenerationFinding = await runImageGenerationAgent({
+        question,
+        uploadsDir,
+        visualType: visualGenKind,
+        pdfFinding,
+        mathFinding,
+        history,
+      });
+      setAgentStatus(
+        'image_generation',
+        imageGenerationFinding.generated
+          ? 'completed'
+          : imageGenerationFinding.requiresPaidKey
+          ? 'unavailable'
+          : 'error',
+        imageGenerationFinding.summaryNote,
+        Date.now() - tVis
+      );
+    } catch (err) {
+      setAgentStatus(
+        'image_generation',
+        'error',
+        err instanceof Error ? err.message : 'Visual generation failed',
+        Date.now() - tVis
+      );
+    }
+  } else {
+    setAgentStatus('image_generation', 'skipped', 'No visual, graph, or diagram generation requested');
+  }
+
   // Stage 2: Agent 8 (Reasoning & Planning)
   const tReason = Date.now();
   setAgentStatus(
     'reasoning_planning',
     'running',
-    isSimpleQuestion ? 'Generating direct concise answer...' : 'Synthesizing final response...'
+    shouldRunVisualGeneration
+      ? 'Writing explanation alongside generated visual...'
+      : isSimpleQuestion
+      ? 'Generating direct concise answer...'
+      : 'Synthesizing final response...'
   );
   const draftAnswer = await runReasoningAnalysisAgent({
     question,
@@ -830,6 +851,7 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     mathFinding,
     internetFinding,
     codingFinding,
+    imageGenerationFinding,
     hasUploadedImages,
   });
   setAgentStatus(
@@ -873,17 +895,26 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
         : `Verified (${verification.confidence} confidence)`;
     setAgentStatus('verification', 'completed', verifyDetail, Date.now() - tVerify);
   } else {
-    setAgentStatus('verification', 'skipped', 'Not needed for direct general question');
+    setAgentStatus(
+      'verification',
+      'skipped',
+      shouldRunVisualGeneration ? 'Visual verified deterministically' : 'Not needed for direct general question'
+    );
   }
 
   const finalPdfSources =
-    pdfFinding.hasPartialEvidence || (plan.needsPdf && visionFinding.visualsFound) ? pdfFinding.sources : [];
+    pdfFinding.hasPartialEvidence ||
+    (plan.needsPdf && visionFinding.visualsFound) ||
+    (plan.needsPdf && Boolean(imageGenerationFinding?.generated) && pdfFinding.sources.length > 0)
+      ? pdfFinding.sources
+      : [];
 
   return {
     answer: verifiedAnswer,
     pdfSources: finalPdfSources,
     externalSources: internetFinding.sources,
-    generatedImages: [],
+    generatedImages: imageGenerationFinding?.images || [],
+    visuals: imageGenerationFinding?.visuals || [],
     agentTrace: agents.map((a) => ({ ...a })),
     verification,
     visionFinding,

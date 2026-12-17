@@ -10,6 +10,8 @@ import {
   ChatImageInput,
   ExternalSource,
   VerificationSummary,
+  VisualArtifact,
+  VisualIntentKind,
 } from '../agents/types.js';
 import {
   AnswerMode,
@@ -19,7 +21,8 @@ import {
   summarizePdfContent,
 } from '../services/gemini.js';
 import { runImageGenerationAgent } from '../agents/imageGenerationAgent.js';
-import { orchestrateResearchAnswer } from '../services/orchestrator.js';
+import { runPdfUnderstandingAgent } from '../agents/pdfUnderstandingAgent.js';
+import { detectVisualGenerationIntent, orchestrateResearchAnswer } from '../services/orchestrator.js';
 import { generateId, PageMetadata, processPdfFile, sanitizeFilename } from '../services/pdfProcessor.js';
 import { invalidateDocumentCache, SourceCitation } from '../services/rag.js';
 
@@ -95,6 +98,7 @@ interface MessageRow {
   agent_trace?: string;
   verification_summary?: string | null;
   attachments?: string;
+  visuals?: string;
 }
 
 function serializeDocument(row: DocumentRow) {
@@ -143,6 +147,7 @@ function serializeMessage(row: MessageRow) {
   let agentTrace: AgentStatusItem[] = [];
   let verification: VerificationSummary | undefined;
   let attachments: ChatAttachmentMeta[] = [];
+  let visuals: VisualArtifact[] = [];
 
   try {
     sources = JSON.parse(row.sources || '[]');
@@ -176,6 +181,11 @@ function serializeMessage(row: MessageRow) {
   } catch {
     attachments = [];
   }
+  try {
+    visuals = JSON.parse(row.visuals || '[]');
+  } catch {
+    visuals = [];
+  }
 
   return {
     id: row.id,
@@ -189,6 +199,7 @@ function serializeMessage(row: MessageRow) {
     agentTrace,
     verification,
     attachments,
+    visuals,
   };
 }
 
@@ -417,7 +428,7 @@ apiRouter.post('/images/generate', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Please provide an image generation prompt.', code: 'EMPTY_PROMPT' });
       return;
     }
-    const result = await runImageGenerationAgent({ question: prompt, uploadsDir: UPLOADS_DIR });
+    const result = await runImageGenerationAgent({ question: prompt, uploadsDir: UPLOADS_DIR, visualType: 'image' });
     if (!result.generated) {
       res.status(result.requiresPaidKey ? 402 : 502).json({
         error: result.errorMessage || 'Image generation failed.',
@@ -426,7 +437,64 @@ apiRouter.post('/images/generate', async (req: Request, res: Response) => {
       });
       return;
     }
-    res.json({ images: result.images, summaryNote: result.summaryNote });
+    res.json({ images: result.images, visuals: result.visuals, summaryNote: result.summaryNote });
+  } catch (err) {
+    sendApiError(res, err);
+  }
+});
+
+apiRouter.post('/visuals/generate', async (req: Request, res: Response) => {
+  try {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    const requestedType = req.body?.visualType;
+    const visualType: VisualIntentKind =
+      requestedType === 'graph' ||
+      requestedType === 'technical_diagram' ||
+      requestedType === 'visual_explanation' ||
+      requestedType === 'image'
+        ? requestedType
+        : detectVisualGenerationIntent(prompt, false) || 'technical_diagram';
+    const documentIds = Array.isArray(req.body?.documentIds)
+      ? req.body.documentIds.filter((id: unknown): id is string => typeof id === 'string')
+      : [];
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Please provide a visual generation prompt.', code: 'EMPTY_PROMPT' });
+      return;
+    }
+
+    let pdfFinding;
+    if (documentIds.length > 0) {
+      pdfFinding = await runPdfUnderstandingAgent({
+        question: prompt,
+        documentIds,
+        history: [],
+        isOverviewRequest: true,
+      });
+    }
+
+    const result = await runImageGenerationAgent({
+      question: prompt,
+      uploadsDir: UPLOADS_DIR,
+      visualType,
+      pdfFinding,
+    });
+
+    if (!result.generated) {
+      res.status(result.requiresPaidKey ? 402 : 502).json({
+        error: result.errorMessage || 'Visual generation failed.',
+        requiresPaidKey: Boolean(result.requiresPaidKey),
+        code: result.requiresPaidKey ? 'IMAGE_GEN_KEY_REQUIRED' : 'VISUAL_GEN_FAILED',
+      });
+      return;
+    }
+
+    res.json({
+      visuals: result.visuals,
+      images: result.images,
+      summaryNote: result.summaryNote,
+      explanationHint: result.explanationHint,
+    });
   } catch (err) {
     sendApiError(res, err);
   }
@@ -684,7 +752,7 @@ apiRouter.post('/chat/stream', async (req: Request, res: Response) => {
       }));
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments, visuals) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         assistantMsgId,
         chat.id,
@@ -696,7 +764,8 @@ apiRouter.post('/chat/stream', async (req: Request, res: Response) => {
         JSON.stringify(result.externalSources),
         JSON.stringify(result.agentTrace),
         result.verification ? JSON.stringify(result.verification) : null,
-        JSON.stringify(assistantAttachments)
+        JSON.stringify(assistantAttachments),
+        JSON.stringify(result.visuals || [])
       );
 
       const nextTitle = chat.title === 'New Chat' ? effectiveQuestion.slice(0, 60) : chat.title;
@@ -1057,7 +1126,7 @@ apiRouter.post('/chat', async (req: Request, res: Response) => {
       }));
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments, visuals) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         assistantMsgId,
         chat.id,
@@ -1069,7 +1138,8 @@ apiRouter.post('/chat', async (req: Request, res: Response) => {
         JSON.stringify(result.externalSources),
         JSON.stringify(result.agentTrace),
         result.verification ? JSON.stringify(result.verification) : null,
-        JSON.stringify(assistantAttachments)
+        JSON.stringify(assistantAttachments),
+        JSON.stringify(result.visuals || [])
       );
 
       const nextTitle = chat.title === 'New Chat' ? effectiveQuestion.slice(0, 60) : chat.title;
@@ -1188,7 +1258,7 @@ apiRouter.post('/chat/regenerate', async (req: Request, res: Response) => {
       }));
 
       db.prepare(
-        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO messages (id, chat_id, role, content, sources, referenced_document_ids, timestamp, external_sources, agent_trace, verification_summary, attachments, visuals) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         newAssistantId,
         chat.id,
@@ -1200,7 +1270,8 @@ apiRouter.post('/chat/regenerate', async (req: Request, res: Response) => {
         JSON.stringify(result.externalSources),
         JSON.stringify(result.agentTrace),
         result.verification ? JSON.stringify(result.verification) : null,
-        JSON.stringify(assistantAttachments)
+        JSON.stringify(assistantAttachments),
+        JSON.stringify(result.visuals || [])
       );
 
       db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(now, chat.id);

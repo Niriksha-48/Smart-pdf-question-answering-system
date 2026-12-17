@@ -32,6 +32,7 @@ import {
 import { apiUrl } from '../services/api';
 import { AgentStatusItem, AnswerMode, ChatMessage, DocumentItem, ImageUploadInput, PdfViewerTarget } from '../types';
 import { AgentActivityPanel } from './AgentActivityPanel';
+import { VisualArtifactRenderer } from './VisualArtifactRenderer';
 
 interface ChatInterfaceProps {
   messages: ChatMessage[];
@@ -60,14 +61,19 @@ interface ChatInterfaceProps {
 
 const CAPABILITY_STARTERS = [
   {
-    label: 'Teach & Simplify',
-    prompt: 'Explain how transformers and attention mechanisms work using a simple everyday analogy.',
+    label: 'Math Plots & Calculus',
+    prompt: 'Draw the graph of y = sin(x) and y = cos(x) and explain their amplitude and period.',
+    icon: Calculator,
+  },
+  {
+    label: 'Technical Diagrams',
+    prompt: 'Show me a system architecture diagram of a modern RAG AI application.',
     icon: GraduationCap,
   },
   {
-    label: 'Calculus & Math Solver',
-    prompt: 'Differentiate f(x) = x^3 * sin(x) and solve 2x^2 - 7x + 3 = 0 step by step.',
-    icon: Calculator,
+    label: 'Visual Explanations',
+    prompt: 'Draw a water cycle diagram and explain each stage clearly.',
+    icon: Wand2,
   },
   {
     label: 'Coding & Debugging',
@@ -80,16 +86,11 @@ const CAPABILITY_STARTERS = [
     icon: Globe,
   },
   {
-    label: 'Vision & Diagrams',
+    label: 'Vision & Image Q&A',
     prompt: '',
     action: 'attach_image' as const,
     subtitle: 'Attach or paste any screenshot, handwritten math, chart, or diagram to analyze.',
     icon: Eye,
-  },
-  {
-    label: 'Image Generation',
-    prompt: 'Generate an educational isometric illustration of a solar-powered research station orbiting Earth.',
-    icon: Wand2,
   },
 ];
 
@@ -381,7 +382,7 @@ export function ChatInterface({
                   How can I help you today?
                 </h1>
                 <p className="mt-2 text-sm text-slate-600 sm:text-base dark:text-slate-400">
-                  Ask anything across science, calculus, coding, live web research, vision, or image creation—with optional PDF document analysis.
+                  Ask anything across science, math plotting, technical diagrams, coding, live web research, vision, or image creation—with optional PDF document analysis.
                 </p>
               </div>
 
@@ -544,12 +545,22 @@ export function ChatInterface({
                   );
                 }
 
-                if (!msg.content && (!msg.attachments || msg.attachments.length === 0)) return null;
+                if (
+                  !msg.content &&
+                  (!msg.attachments || msg.attachments.length === 0) &&
+                  (!msg.visuals || msg.visuals.length === 0)
+                ) {
+                  return null;
+                }
 
                 const validExternalSources = (msg.externalSources || []).filter((s) => isSafeHttpUrl(s.url));
                 const hasCaveats =
                   msg.verification &&
                   (msg.verification.contradictions.length > 0 || msg.verification.unverifiedClaims.length > 0);
+                const visualImageUrls = new Set(
+                  (msg.visuals || []).filter((v) => v.kind === 'image').map((v) => v.url)
+                );
+                const legacyAttachments = (msg.attachments || []).filter((att) => !visualImageUrls.has(att.url));
 
                 return (
                   <div key={msg.id} className="flex justify-start">
@@ -559,10 +570,15 @@ export function ChatInterface({
                         <AgentActivityPanel agents={msg.agentTrace} live={false} />
                       )}
 
-                      {/* Generated Images Gallery (from Image Generation Agent) */}
-                      {msg.attachments && msg.attachments.length > 0 && (
+                      {/* Visual Intelligence Artifacts (Interactive Math Graphs, Technical Diagrams, AI Images) */}
+                      {msg.visuals && msg.visuals.length > 0 && (
+                        <VisualArtifactRenderer visuals={msg.visuals} />
+                      )}
+
+                      {/* Legacy Generated Images Gallery (backward compatibility for earlier saved messages) */}
+                      {legacyAttachments.length > 0 && (
                         <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          {msg.attachments.map((att, aIdx) => (
+                          {legacyAttachments.map((att, aIdx) => (
                             <GeneratedImageCard
                               key={`${att.url}-${aIdx}`}
                               src={resolveAttachmentSrc(att.url)}

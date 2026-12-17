@@ -86,6 +86,7 @@ export function initializeDatabase(): void {
       agent_trace TEXT NOT NULL DEFAULT '[]',
       verification_summary TEXT,
       attachments TEXT NOT NULL DEFAULT '[]',
+      visuals TEXT NOT NULL DEFAULT '[]',
       FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
     );
 
@@ -99,6 +100,7 @@ export function initializeDatabase(): void {
   ensureColumnExists('messages', 'agent_trace', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumnExists('messages', 'verification_summary', 'TEXT');
   ensureColumnExists('messages', 'attachments', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumnExists('messages', 'visuals', "TEXT NOT NULL DEFAULT '[]'");
 }
 
 initializeDatabase();

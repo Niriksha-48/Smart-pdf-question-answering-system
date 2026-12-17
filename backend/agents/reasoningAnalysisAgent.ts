@@ -68,16 +68,11 @@ export async function runReasoningAnalysisAgent(params: {
     hasUploadedImages = false,
   } = params;
 
-  // Handle explicit Image Generation outcomes cleanly without ever pretending an image exists
-  if (imageGenerationFinding?.executed) {
-    if (imageGenerationFinding.generated && imageGenerationFinding.images.length > 0) {
-      const imgCount = imageGenerationFinding.images.length;
-      const promptUsed = imageGenerationFinding.images[0].prompt;
-      return `Here ${imgCount === 1 ? 'is the generated image' : `are the ${imgCount} generated images`} for **"${promptUsed}"**. Let me know if you'd like any adjustments to the style, composition, or aspect ratio.`;
-    }
+  // Handle failed raster image generation honestly without ever pretending an image was created
+  if (imageGenerationFinding?.executed && imageGenerationFinding.visualType === 'image' && !imageGenerationFinding.generated) {
     return (
       imageGenerationFinding.errorMessage ||
-      'Image generation is currently unavailable because the configured Gemini API key lacks image-generation quota or permissions.'
+      'Actual AI image generation is currently unavailable because the configured Gemini API key lacks image-generation quota or billing access.'
     );
   }
 
@@ -97,7 +92,10 @@ export async function runReasoningAnalysisAgent(params: {
     plan.questionType === 'coding' ||
     plan.questionType === 'writing_rewrite' ||
     plan.questionType === 'logical_reasoning' ||
-    plan.questionType === 'mathematical';
+    plan.questionType === 'mathematical' ||
+    plan.questionType === 'graph_generation' ||
+    plan.questionType === 'diagram_generation' ||
+    plan.questionType === 'image_generation';
 
   const explicitPdfAsk =
     /\b(pdf|uploaded|document|page\s+\d+|chapter|in\s+this\s+file|according\s+to\s+the\s+(?:pdf|doc))\b/i.test(question);
@@ -202,12 +200,27 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
       ? `Unavailable (${internetFinding.unavailableReason || 'Live web search failed'}).`
       : 'Not invoked.';
 
+  const generatedVisualContext = imageGenerationFinding?.executed
+    ? imageGenerationFinding.generated
+      ? `Status: RENDERED DIRECTLY IN CHAT ABOVE YOUR TEXT.\nVisual Type: ${imageGenerationFinding.visualType}\nSummary: ${imageGenerationFinding.summaryNote}\nExplanation Hint: ${imageGenerationFinding.explanationHint || ''}\nArtifacts:\n${imageGenerationFinding.visuals
+          .map((v) =>
+            v.kind === 'graph'
+              ? `- Interactive Graph: "${v.title}" (${v.chartType}) | Series: ${v.series.map((s) => s.name).join(', ')} | Axes: ${v.xLabel} vs ${v.yLabel}${v.xDomain ? ` | Domain x ∈ [${v.xDomain[0]}, ${v.xDomain[1]}]` : ''}`
+              : v.kind === 'diagram'
+              ? `- Rendered ${v.diagramFormat.toUpperCase()} Diagram: "${v.title}" (${v.diagramCategory})`
+              : `- Generated Image: "${v.title}" (${v.model}, ${v.aspectRatio || '1:1'})`
+          )
+          .join('\n')}`
+      : `Status: FAILED (${imageGenerationFinding.errorMessage || 'Visual generation unavailable'}).`
+    : 'Not invoked.';
+
   const isSimpleOrShortMode =
     (Boolean(plan.isSimpleQuestion) || plan.requestedLength === 'short') &&
     !wantsPointWise &&
     mode !== 'exam' &&
     !plan.needsCoding &&
-    !mathFinding.hasMath;
+    !mathFinding.hasMath &&
+    !imageGenerationFinding?.generated;
 
   const styleRules: string[] = [];
 
@@ -288,6 +301,12 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
     formatInstruction = `RESPONSE FORMAT:
 - IMPORTANT: The user CANNOT see the internal Agent 7 Findings section. NEVER say "the function above" or "the code above" without including the full fenced code block in your reply.
 - Always include the complete, runnable code inside fenced markdown blocks (\`\`\`language) directly in your response, followed by concise explanation, debugging notes, and complexity analysis if relevant.`;
+  } else if (imageGenerationFinding?.executed && imageGenerationFinding.generated) {
+    formatInstruction = `RESPONSE FORMAT:
+- The generated visual (interactive graph, technical diagram, or image) is ALREADY rendered directly above your text in the chat card.
+- Provide a clear, concise explanation of what the visual shows (key features, axes/behavior for graphs, main flow/components for diagrams, or key highlights for images).
+- DO NOT paste raw Mermaid syntax, raw <svg> code, or ASCII art into your prose—the visual is already rendered graphically.
+- If the visual was generated from an uploaded PDF, briefly cite relevant page numbers inline like "(Page X)".`;
   } else {
     formatInstruction = `RESPONSE FORMAT:
 - Write naturally like an intelligent general AI assistant. Start directly with the answer—skip robotic preambles ("Sure!", "Here is...", "### Direct Answer").
@@ -332,7 +351,10 @@ ${visionContext}
 ${webContext}
 
 --- AGENT 7: CODING FINDINGS ---
-${codingContext}`;
+${codingContext}
+
+--- AGENT 10: VISUAL INTELLIGENCE FINDINGS ---
+${generatedVisualContext}`;
 
   const ai = getGeminiClient(24000);
   const response = await generateTextWithFallback(ai, prompt, { systemInstruction });

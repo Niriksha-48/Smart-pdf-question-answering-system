@@ -108,7 +108,7 @@ export function handleGeminiError(err: unknown): never {
       'MODEL_NOT_FOUND'
     );
   }
-  if (lower.includes('fetch') || lower.includes('network') || lower.includes('enotfound') || lower.includes('econnrefused') || lower.includes('timeout') || lower.includes('abort')) {
+  if (lower.includes('fetch') || lower.includes('network') || lower.includes('enotfound') || lower.includes('econnrefused') || lower.includes('timeout') || lower.includes('deadline') || lower.includes('abort')) {
     throw new GeminiServiceError(
       'Network or timeout error while connecting to the Gemini API. Please try again.',
       503,
@@ -128,6 +128,7 @@ function isTransientError(err: unknown): boolean {
     msg.includes('high demand') ||
     msg.includes('resource_exhausted') ||
     msg.includes('timeout') ||
+    msg.includes('deadline') ||
     msg.includes('temporarily') ||
     msg.includes('abort')
   );
