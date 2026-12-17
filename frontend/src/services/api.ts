@@ -1,4 +1,12 @@
-import { AnswerMode, ChatMessage, ChatSummary, DocumentItem, HealthStatus, ImageUploadInput } from '../types';
+import {
+  AnswerMode,
+  ChatMessage,
+  ChatSummary,
+  DocumentItem,
+  HealthStatus,
+  ImageUploadInput,
+  VisualArtifact,
+} from '../types';
 
 const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
@@ -9,12 +17,14 @@ export function apiUrl(path: string): string {
 export class ApiError extends Error {
   status: number;
   code?: string;
+  details?: Record<string, unknown>;
 
-  constructor(message: string, status = 500, code?: string) {
+  constructor(message: string, status = 500, code?: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -49,7 +59,7 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
         ? data.error
         : `Request failed with status ${response.status}`;
     const code = typeof data.code === 'string' ? data.code : undefined;
-    throw new ApiError(message, response.status, code);
+    throw new ApiError(message, response.status, code, data);
   }
 
   return data as T;
@@ -348,6 +358,22 @@ export function generateStudyContent(params: {
   mode: 'exam_questions' | 'key_points';
 }): Promise<{ chat: ChatSummary; userMessage: ChatMessage; assistantMessage: ChatMessage }> {
   return requestJson('/api/generate-questions', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export function generateImage(params: {
+  prompt: string;
+  messageId?: string;
+  documentIds?: string[];
+}): Promise<{
+  images: Array<{ url: string; mimeType: string; prompt: string; aspectRatio?: string; model: string }>;
+  visuals: VisualArtifact[];
+  summaryNote?: string;
+  explanationHint?: string;
+}> {
+  return requestJson('/api/images/generate', {
     method: 'POST',
     body: JSON.stringify(params),
   });

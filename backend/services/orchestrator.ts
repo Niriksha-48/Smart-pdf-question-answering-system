@@ -38,7 +38,10 @@ const GRAPH_THEORY_DIAGRAM_REGEX =
   /\b(?:bfs|dfs|breadth[- ]first|depth[- ]first|graph\s+traversal|tree\s+traversal|directed\s+graph|undirected\s+graph|weighted\s+graph|bipartite\s+graph|acyclic\s+graph|\bdag\b|spanning\s+tree|dijkstra|bellman[- ]ford|shortest\s+path|topological\s+sort|adjacency\s+(?:graph|list|matrix)|state\s+machine|finite\s+automata|call\s+graph|dependency\s+graph|knowledge\s+graph)\b/i;
 
 const GRAPH_GENERATION_REGEX =
-  /\b(?:(?:draw|plot|graph|sketch|show|give|generate|create|visualize|render|make|build)\s+(?:me\s+)?(?:the\s+|a\s+|an\s+)?(?:(?:mathematical|function|coordinate|line|bar|scatter|2d|cartesian|data)\s+)?(?:graph|plot|chart|curve|wave|parabola|hyperbola|histogram)\b|\bplot\s+(?:this|the|my|y\s*=|f\s*\(\s*x\s*\)\s*=|sin|cos|tan|log|ln|e\^|x\^|equation|function|formula|data)\b|\b(?:sine\s+wave|cosine\s+wave|tangent\s+curve|graph\s+of\s+(?:y\s*=|f\s*\(|sin|cos|tan|log|ln|e\^|x\^|\d*x))\b|\b(?:generate|create|make|draw|give|show)\s+(?:me\s+)?a\s+(?:graph|chart|plot)\s+(?:using|from|for|with)\s+(?:this|the|my)\s+data\b)/i;
+  /\b(?:(?:draw|plot|graph|sketch|show|give|generate|create|visualize|render|make|build)\s+(?:me\s+)?(?:the\s+|a\s+|an\s+)?(?:(?:mathematical|function|coordinate|line|bar|scatter|2d|cartesian|data|parabola|quadratic|linear|trigonometric|trig)\s+)?(?:graph|plot|chart|curve|wave|parabola|hyperbola|histogram)\b|\b(?:plot|graph|draw|sketch|visualize)\s+(?:this|the|my|y\s*=|f\s*\(\s*x\s*\)\s*=|g\s*\(\s*x\s*\)\s*=|sin|cos|tan|log|ln|sqrt|e\^|x\^|x²|x³|-?\d*x|equation|function|formula|data)\b|\b(?:sine\s+wave|cosine\s+wave|tangent\s+curve|graph\s+of\s+(?:y\s*=|f\s*\(|sin|cos|tan|log|ln|e\^|x\^|x²|x³|-?\d*x))\b|\b(?:generate|create|make|draw|give|show)\s+(?:me\s+)?a\s+(?:graph|chart|plot)\s+(?:using|from|for|with)\s+(?:this|the|my)\s+data\b)/i;
+
+const CARTESIAN_MATH_PLOT_HINT =
+  /(?:y|f\s*\(\s*x\s*\)|g\s*\(\s*x\s*\))\s*=|\b(?:x\^|x²|x³|x-axis|y-axis|x-intercept|y-intercept|parabola|quadratic|hyperbola|sine\s+wave|cosine\s+wave|sin\s*\(|cos\s*\(|tan\s*\(|cartesian)\b/i;
 
 const TECHNICAL_DIAGRAM_REGEX =
   /\b(?:flowchart|flow\s+chart|binary\s+tree|bst\b|avl\s+tree|red[- ]black\s+tree|heap\s+tree|trie\b|b-tree|linked\s+list|data\s+structure\s+(?:diagram|visual|graph)|network\s+(?:architecture|topology|diagram)|osi\s+model|tcp\/ip|tcp\s+handshake|dns\s+(?:resolution|flow|diagram)|http\s+(?:lifecycle|flow|diagram)|uml\s+(?:diagram|class|sequence|state|activity|use\s+case)|class\s+diagram|sequence\s+diagram|state\s+diagram|activity\s+diagram|system\s+architecture|microservices\s+(?:architecture|diagram)|cloud\s+architecture|er\s+diagram|entity[- ]relationship\s+(?:diagram|model)|database\s+schema\s+diagram|\berd\b|ai\s+agent\s+workflow|agent\s+workflow|multi[- ]agent\s+(?:workflow|architecture)|rag\s+(?:pipeline|architecture)|block\s+diagram|circuit\s+diagram|logic\s+gate\s+diagram|architecture\s+diagram|structure\s+of\s+a\s+computer|computer\s+architecture|von\s+neumann\s+(?:architecture|diagram)|neural\s+network\s+(?:diagram|architecture)|transformer\s+architecture|pipeline\s+diagram|workflow\s+diagram)\b/i;
@@ -47,7 +50,7 @@ const VISUAL_EXPLANATION_DIAGRAM_REGEX =
   /\b(?:(?:show|draw|create|generate|make|give|convert|turn|build|design|illustrate|visualize|render)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,5}(?:diagram|flowchart|flow\s+chart|schematic|visual\s+explanation|visual\s+representation|concept\s+map|mind\s+map|architecture|tree\s+diagram|graph\s+diagram|visual)\b|\b(?:diagram|flowchart|flow\s+chart|schematic|visual)\s+(?:of|for|showing|illustrating|comparing)\s+[\w\s-]{2,50}|\bconvert\s+(?:this|the|my)?\s*(?:pdf|chapter|section|text|explanation|notes)?\s*(?:explanation\s+)?into\s+(?:a\s+|an\s+)?(?:flowchart|diagram|chart|visual)\b|\b(?:human\s+heart|water\s+cycle|plant\s+cell|animal\s+cell|photosynthesis|neuron|digestive\s+system|respiratory\s+system|carbon\s+cycle|nitrogen\s+cycle|mitosis|meiosis|cpu|operating\s+system)\s+diagram\b|\bexplain\s+[\w\s-]{2,50}\s+(?:visually|with\s+a\s+diagram|using\s+a\s+diagram|with\s+a\s+flowchart)\b)/i;
 
 const IMAGE_GENERATION_REGEX =
-  /\b(?:generate|create|draw|make|give|show|design|render|produce|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:[\w-]+\s+){0,4}(?:image|picture|illustration|artwork|poster|logo|icon|portrait|wallpaper|graphic|photo|photograph|rendering|scene)\b/i;
+  /\b(?:generate|create|draw|make|give|show|design|render|produce|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:[\w-]+\s+){0,5}(?:image|picture|illustration|artwork|poster|logo|icon|portrait|wallpaper|graphic|photo|photograph|rendering|scene|visual\s+illustration)\b/i;
 
 const EXPLICIT_VISUAL_REQUEST_VERB =
   /\b(show|draw|create|generate|make|give|build|convert|diagram|flowchart|plot|visualize|design|illustrate|render|graph|tree|visual)\b/i;
@@ -77,10 +80,15 @@ export function detectVisualGenerationIntent(
   }
 
   // 1. Mathematical Graphs & Data Charts (equations, functions, waves, tabular/coordinate data)
+  // Note: "vertex" is a standard parabola/quadratic term and must NEVER block Cartesian math plots!
+  const isNonMathDiagramTopic =
+    !CARTESIAN_MATH_PLOT_HINT.test(q) &&
+    /\b(node|nodes|edge|edges|vertices|tree|bfs|dfs|network|architecture|workflow|uml|er\s+diagram|flowchart|heart|water\s+cycle)\b/i.test(q);
+
   if (
     GRAPH_GENERATION_REGEX.test(q) &&
     !GRAPH_THEORY_DIAGRAM_REGEX.test(q) &&
-    !/\b(node|edge|vertex|vertices|tree|bfs|dfs|network|architecture|workflow|uml|er\s+diagram|flowchart|heart|water\s+cycle)\b/i.test(q)
+    !isNonMathDiagramTopic
   ) {
     return 'graph';
   }
@@ -170,7 +178,7 @@ const EXPLICIT_PDF_REGEX =
   /\b(pdf|document|documents|uploaded|file|files|page\s+\d+|chapter|section\s+\d+|in\s+this\s+paper|according\s+to\s+the\s+(?:pdf|doc|file|paper|notes))\b/i;
 
 const EXPLICIT_WEB_REGEX =
-  /\b(latest|recent|current|today|now|2024|2025|2026|2027|live\s+web|internet|search\s+online|web\s+search|external\s+source|websites?|online\s+sources?|multiple\s+sources|real[- ]world|benchmark|official\s+documentation|news|stock\s+price|weather|nobel\s+prize|release\s+date|who\s+won|current\s+(?:ceo|president|prime\s+minister))\b/i;
+  /\b(latest|recent|current|currently|today|now|2024|2025|2026|2027|live\s+web|internet(?:\s+research)?|search\s+(?:the\s+)?(?:web|internet|online)|web\s+search|external\s+source|websites?|online\s+sources?|multiple\s+sources|real[- ]world|benchmark|official\s+documentation|news|breaking|headline|headlines|what'?s\s+new|developments\s+in|updates\s+on|stock\s+price|weather|nobel\s+prize|release\s+date|who\s+won|current\s+(?:ceo|president|prime\s+minister))\b/i;
 
 const ENTITY_FACT_LOOKUP_REGEX =
   /\b(who\s+won|who\s+is\s+the\s+(?:current|president|ceo|founder)|verify\s+(?:whether|if|this)|fact[- ]check|cite\s+sources)\b/i;
@@ -191,7 +199,7 @@ const DETAILED_LENGTH_REGEX =
   /\b(detail|detailed|in[- ]depth|comprehensive|elaborate|thorough(?:ly)?|step[- ]by[- ]step|step\s+by\s+step|deep\s+dive|long\s+answer|explain\s+fully|full\s+explanation|with\s+examples?)\b/i;
 
 const SIMPLE_EXCLUDED_REGEX =
-  /\b(detail|detailed|in[- ]depth|comprehensive|elaborate|compare|contrast|versus|vs\.?|pros\s+and\s+cons|research|sources?|citations?|websites?|latest|current|news|2024|2025|2026|2027|step[- ]by[- ]step|step\s+by\s+step|derive|derivation|proof|examples?|analog(?:y|ies)|summarize|summary|outline|essay|report|diagram|flowchart|chart|graph|plot|all\s+about|everything\s+about)\b/i;
+  /\b(detail|detailed|in[- ]depth|comprehensive|elaborate|compare|contrast|versus|vs\.?|pros\s+and\s+cons|research|sources?|citations?|websites?|latest|recent|current|today|internet|online|developments|updates|news|2024|2025|2026|2027|step[- ]by[- ]step|step\s+by\s+step|derive|derivation|proof|examples?|analog(?:y|ies)|summarize|summary|outline|essay|report|diagram|flowchart|chart|graph|plot|all\s+about|everything\s+about)\b/i;
 
 function detectRequestedLength(question: string): {
   requestedLength: 'short' | 'detailed' | 'auto';
@@ -591,19 +599,27 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
   const shouldRunWeb =
     !visualGenKind &&
     !isPureStyleFollowUp &&
-    !isPdfOverviewQuery &&
     (explicitWebIntent ||
       entityFactLookup ||
-      (plan.needsPdf && hybridWebIntent && !isSimpleQuestion) ||
-      (hasDocuments && pdfMissingRequestedInfo && !codingIntent && !writingIntent && !teachingIntent) ||
-      (!hasDocuments &&
-        !hasUploadedImages &&
-        !isStandaloneGeneralTask &&
-        !mathIntent &&
-        !isSimpleQuestion &&
-        question.split(/\s+/).length >= 3));
+      (!isPdfOverviewQuery &&
+        ((plan.needsPdf && hybridWebIntent && !isSimpleQuestion) ||
+          (hasDocuments && pdfMissingRequestedInfo && !codingIntent && !writingIntent && !teachingIntent) ||
+          (!hasDocuments &&
+            !hasUploadedImages &&
+            !isStandaloneGeneralTask &&
+            !mathIntent &&
+            !isSimpleQuestion &&
+            question.split(/\s+/).length >= 3))));
 
   const shouldRunVisualGeneration = Boolean(visualGenKind);
+
+  const specialistSignalsCount =
+    (pdfFinding.executed && pdfFinding.chunks.length > 0 ? 1 : 0) +
+    (shouldRunTeaching ? 1 : 0) +
+    (shouldRunMath ? 1 : 0) +
+    (shouldRunVision ? 1 : 0) +
+    (shouldRunWeb ? 1 : 0) +
+    (shouldRunCoding ? 1 : 0);
 
   plan.needsVision = shouldRunVision;
   plan.needsMath = shouldRunMath;
@@ -613,7 +629,8 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
   plan.needsImageGeneration = shouldRunVisualGeneration;
   plan.needsVerification = Boolean(
     !shouldRunVisualGeneration &&
-      (shouldRunMath ||
+      (specialistSignalsCount >= 2 ||
+        shouldRunMath ||
         shouldRunCoding ||
         shouldRunWeb ||
         (plan.needsPdf && pdfFinding.hasPartialEvidence && !isSimpleQuestion) ||
@@ -874,7 +891,9 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
         'image_generation',
         imageGenerationFinding.generated
           ? 'completed'
-          : imageGenerationFinding.requiresPaidKey
+          : imageGenerationFinding.requiresPaidKey ||
+            imageGenerationFinding.statusCode === 429 ||
+            imageGenerationFinding.errorCode === 'KEY_MISSING'
           ? 'unavailable'
           : 'error',
         imageGenerationFinding.summaryNote,
@@ -927,10 +946,21 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
   );
 
   // Stage 3: Agent 9 (Verification) — adaptive!
+  // Never overwrite an honest "internet research unavailable" notice when live search failed with no other evidence.
   let verifiedAnswer = draftAnswer;
   let verification: VerificationSummary | undefined;
+  const isUnresolvedWebOnlyFailure =
+    internetFinding.executed &&
+    (!internetFinding.available ||
+      internetFinding.sources.length === 0 ||
+      (internetFinding.corroborationStatus === 'wikipedia_only' &&
+        draftAnswer.startsWith('Reliable primary sources'))) &&
+    pdfFinding.chunks.length === 0 &&
+    !mathFinding.hasMath &&
+    !codingFinding?.executed &&
+    !hasUploadedImages;
 
-  if (plan.needsVerification) {
+  if (plan.needsVerification && !isUnresolvedWebOnlyFailure) {
     const tVerify = Date.now();
     setAgentStatus('verification', 'running', 'Verifying facts, math, code & citations...');
     const lastAssistantContext = [...history].reverse().find((h) => h.role === 'assistant')?.content;
@@ -968,10 +998,10 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
   // Final Anti-ASCII-Diagram Guard:
   // If no visual artifact was generated yet, but the LLM still produced an ASCII/box-drawing diagram,
   // automatically upgrade it to a real rendered Mermaid/SVG visual artifact and strip the ASCII block!
-  if (
-    (!imageGenerationFinding || !imageGenerationFinding.generated) &&
-    containsAsciiArtDiagram(verifiedAnswer)
-  ) {
+  const hasRenderedVisual = Boolean(
+    imageGenerationFinding?.generated || imageGenerationFinding?.hasAlternativeVisual
+  );
+  if (!hasRenderedVisual && containsAsciiArtDiagram(verifiedAnswer)) {
     const tRescue = Date.now();
     setAgentStatus('image_generation', 'running', 'Upgrading diagram into real vector graphic...');
     try {
@@ -993,8 +1023,16 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
     } catch {
       setAgentStatus('image_generation', 'skipped', 'No visual artifact attached', Date.now() - tRescue);
     }
-  } else if (imageGenerationFinding?.generated && containsAsciiArtDiagram(verifiedAnswer)) {
+  } else if (hasRenderedVisual && containsAsciiArtDiagram(verifiedAnswer)) {
     verifiedAnswer = stripAsciiDiagramBlocks(verifiedAnswer);
+  }
+
+  // Never allow stray Mermaid coloured-box blocks inside a mathematical graph response
+  if (visualGenKind === 'graph' && /```mermaid\b/i.test(verifiedAnswer)) {
+    verifiedAnswer = verifiedAnswer
+      .replace(/```mermaid[\s\S]*?```/gi, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
 
   const finalPdfSources =

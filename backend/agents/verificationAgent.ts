@@ -1,5 +1,6 @@
 import { Type } from '@google/genai';
 import { generateTextWithFallback, getGeminiClient, isGeminiConfigured } from '../services/gemini.js';
+import { isBlockedRedirectUrl } from './internetResearchAgent.js';
 import {
   CodingFinding,
   InternetResearchFinding,
@@ -21,16 +22,16 @@ function sanitizeUrlsAgainstRetrievedSources(
 
   let cleaned = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_full, label: string, url: string) => {
     const trimmed = url.replace(/[.,;!?]+$/, '');
-    if (allowedUrls.has(trimmed) || allowedUrls.has(url)) {
+    if (!isBlockedRedirectUrl(trimmed) && (allowedUrls.has(trimmed) || allowedUrls.has(url))) {
       return `[${label}](${trimmed})`;
     }
     removedCount++;
-    return `${label} (external link unverified)`;
+    return `${label} (link removed — not a verified direct source)`;
   });
 
   cleaned = cleaned.replace(/(^|[\s(])(https?:\/\/[^\s)<>]+)/gi, (full, prefix: string, url: string) => {
     const trimmed = url.replace(/[.,;!?]+$/, '');
-    if (allowedUrls.has(trimmed) || allowedUrls.has(url)) {
+    if (!isBlockedRedirectUrl(trimmed) && (allowedUrls.has(trimmed) || allowedUrls.has(url))) {
       return full;
     }
     removedCount++;
@@ -100,7 +101,12 @@ export async function runVerificationAgent(params: {
     .join('\n');
 
   const webEvidence = internetFinding.sources
-    .map((s) => `[${s.title}] (${s.url}) ${s.snippet || ''}`)
+    .map(
+      (s) =>
+        `[Title: "${s.title}" | Publisher: ${s.publisher || s.domain} (${s.sourceType}) | Published: ${
+          s.publishedDate || 'Date not listed'
+        } | Direct URL: ${s.url}] ${s.snippet || ''}`
+    )
     .join('\n');
 
   const deterministicChecks =
@@ -115,8 +121,8 @@ export async function runVerificationAgent(params: {
   try {
     const response = await generateTextWithFallback(
       ai,
-      `You are Agent 9 (Verification Agent).
-Audit the DRAFT ANSWER for factual accuracy, deterministic/symbolic math consistency, code correctness, source grounding, and contradictions.
+      `You are an internal quality and consistency verifier auditing a DRAFT ANSWER before showing ONE unified final response to the user.
+Audit the DRAFT ANSWER for factual accuracy, deterministic/symbolic math consistency, code correctness, internal contradictions, repetition, leaked agent names/sections, and simple readable language.
 
 USER QUESTION:
 ${question}
@@ -138,20 +144,34 @@ RETRIEVED CODING CONTEXT:
 ${codingFinding?.executed ? `Language: ${codingFinding.language} | Task: ${codingFinding.taskType} | Notes: ${codingFinding.debuggingNotes.join('; ')}` : 'None.'}
 
 RETRIEVED LIVE WEB EVIDENCE:
-${internetFinding.available ? `${internetFinding.researchSummary.slice(0, 1200)}\n${webEvidence}` : 'Not used.'}
+${
+  internetFinding.available
+    ? `Corroboration: ${internetFinding.corroborationStatus || 'unknown'} (${
+        internetFinding.nonWikipediaSourceCount ?? internetFinding.sources.length
+      } non-Wikipedia direct source(s) across ${
+        internetFinding.distinctPublisherCount ?? internetFinding.sources.length
+      } publisher(s))\n${internetFinding.researchSummary.slice(0, 1400)}\n${webEvidence}`
+    : 'Not used.'
+}
 
 Tasks:
 1. Verify any numerical or symbolic results against DETERMINISTIC & SYMBOLIC MATH VALUES. Fix any arithmetic/algebra/calculus discrepancy immediately.
 2. If code is present, verify syntax, variable/import consistency, and edge cases.
-3. Check if claims contradict retrieved PDF passages, visual evidence, or live web sources.
-4. Ensure uncertainty is stated honestly when evidence is missing.
-5. Preserve natural conversational prose and the user's requested style/length${
+3. Check for ANY contradictions (between claims and evidence OR internal contradictions between merged paragraphs). Resolve them directly inside correctedAnswer so the final answer is 100% consistent.
+4. Check for noticeable repetition or any leaked separate-agent sections/mentions (e.g., "Agent 2", "PDF Agent", "Teaching Agent", "Research Agent", "Verification Agent"). If found, remove them and merge everything into ONE clean, well-organized answer.
+5. STRICT LIVE SOURCE VERIFICATION AUDIT:
+   - Preserve valid clickable direct links [Label](url) ONLY when the exact URL appears verbatim in RETRIEVED LIVE WEB EVIDENCE and is NOT a Google News or redirect wrapper URL. Remove any invented dates, links, or unsupported claims.
+   - Ensure important claims do NOT rely on Wikipedia as the only source; if an important claim comes from only one source or Wikipedia, note that limitation clearly.
+   - Check that unverified/preliminary research claims (e.g., preprints, single-source studies), predictions/forecasts, and disputed results are explicitly labeled as such.
+   - NEVER allow a claimed discovery, early study, or single-source announcement to be described as "officially proven", "confirmed fact", or "scientifically established" without sufficient corroboration from at least two reliable official or peer-reviewed sources—soften and qualify any overclaiming immediately.
+   - NEVER replace an honest "reliable information unavailable" or "live internet research unavailable" notice with training-memory guesses.
+6. Keep the explanation in clear, simple everyday language and preserve the user's requested style/length${
         lengthConstraint ? ` ("${lengthConstraint}")` : ''
       }.${
         isSimpleQuestion
           ? ' Because the user asked a simple direct question, keep any correctedAnswer concise (1-3 sentences, no headings or bullet lists).'
           : ''
-      } Set needsCorrection=true ONLY if there is an actual factual error, math discrepancy, code bug, fabricated reference, or misleading claim.`,
+      } Set needsCorrection=true if there is ANY factual error, overclaiming ("officially proven" without sufficient evidence), unlabeled prediction/disputed/unverified claim, Wikipedia-only important claim, math discrepancy, code bug, contradiction, noticeable repetition, invented date/link/source, or leaked separate-agent response/label.`,
       {
         responseMimeType: 'application/json',
         responseSchema: {

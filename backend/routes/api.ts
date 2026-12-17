@@ -424,20 +424,95 @@ apiRouter.get('/attachments/:filename', (req: Request, res: Response) => {
 apiRouter.post('/images/generate', async (req: Request, res: Response) => {
   try {
     const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId.trim() : '';
+    const documentIds = Array.isArray(req.body?.documentIds)
+      ? req.body.documentIds.filter((id: unknown): id is string => typeof id === 'string')
+      : [];
+
     if (!prompt) {
       res.status(400).json({ error: 'Please provide an image generation prompt.', code: 'EMPTY_PROMPT' });
       return;
     }
-    const result = await runImageGenerationAgent({ question: prompt, uploadsDir: UPLOADS_DIR, visualType: 'image' });
+
+    let pdfFinding;
+    if (documentIds.length > 0) {
+      pdfFinding = await runPdfUnderstandingAgent({
+        question: prompt,
+        documentIds,
+        history: [],
+        isOverviewRequest: true,
+      });
+    }
+
+    const result = await runImageGenerationAgent({
+      question: prompt,
+      uploadsDir: UPLOADS_DIR,
+      visualType: 'image',
+      pdfFinding,
+      allowAlternativeVisual: !messageId,
+    });
+
     if (!result.generated) {
-      res.status(result.requiresPaidKey ? 402 : 502).json({
+      const httpStatus = result.statusCode || (result.requiresPaidKey ? 429 : 502);
+      res.status(httpStatus).json({
         error: result.errorMessage || 'Image generation failed.',
         requiresPaidKey: Boolean(result.requiresPaidKey),
-        code: result.requiresPaidKey ? 'IMAGE_GEN_KEY_REQUIRED' : 'IMAGE_GEN_FAILED',
+        statusCode: httpStatus,
+        code: result.errorCode || (result.requiresPaidKey ? 'QUOTA_EXCEEDED' : 'IMAGE_GEN_FAILED'),
+        retryAfterSeconds: result.retryAfterSeconds,
+        hasAlternativeVisual: Boolean(result.hasAlternativeVisual),
+        alternativeFormat: result.alternativeFormat,
+        visuals: result.visuals,
       });
       return;
     }
-    res.json({ images: result.images, visuals: result.visuals, summaryNote: result.summaryNote });
+
+    // If retrying inside an existing assistant chat message, persist the recovered image in SQLite
+    if (messageId && result.visuals.length > 0) {
+      const row = db
+        .prepare('SELECT id, visuals, attachments FROM messages WHERE id = ? AND role = ?')
+        .get(messageId, 'assistant') as { id: string; visuals?: string; attachments?: string } | undefined;
+
+      if (row) {
+        let existingVisuals: VisualArtifact[] = [];
+        let existingAttachments: ChatAttachmentMeta[] = [];
+        try {
+          existingVisuals = JSON.parse(row.visuals || '[]');
+        } catch {
+          existingVisuals = [];
+        }
+        try {
+          existingAttachments = JSON.parse(row.attachments || '[]');
+        } catch {
+          existingAttachments = [];
+        }
+
+        const updatedVisuals: VisualArtifact[] = [
+          ...existingVisuals.filter((v) => v.kind !== 'image_error'),
+          ...result.visuals,
+        ];
+        const newAttachments: ChatAttachmentMeta[] = result.images.map((img) => ({
+          name: `Generated: ${img.prompt.slice(0, 60)}`,
+          mimeType: img.mimeType,
+          url: img.url,
+        }));
+        const updatedAttachments = [...existingAttachments, ...newAttachments];
+
+        db.prepare('UPDATE messages SET visuals = ?, attachments = ?, content = ? WHERE id = ?').run(
+          JSON.stringify(updatedVisuals),
+          JSON.stringify(updatedAttachments),
+          result.explanationHint || `Generated image for "${prompt}".`,
+          messageId
+        );
+      }
+    }
+
+    res.json({
+      images: result.images,
+      visuals: result.visuals,
+      summaryNote: result.summaryNote,
+      explanationHint: result.explanationHint,
+    });
   } catch (err) {
     sendApiError(res, err);
   }
@@ -481,10 +556,14 @@ apiRouter.post('/visuals/generate', async (req: Request, res: Response) => {
     });
 
     if (!result.generated) {
-      res.status(result.requiresPaidKey ? 402 : 502).json({
+      const httpStatus = result.statusCode || (result.requiresPaidKey ? 429 : 502);
+      res.status(httpStatus).json({
         error: result.errorMessage || 'Visual generation failed.',
         requiresPaidKey: Boolean(result.requiresPaidKey),
-        code: result.requiresPaidKey ? 'IMAGE_GEN_KEY_REQUIRED' : 'VISUAL_GEN_FAILED',
+        statusCode: httpStatus,
+        code: result.errorCode || (result.requiresPaidKey ? 'QUOTA_EXCEEDED' : 'VISUAL_GEN_FAILED'),
+        retryAfterSeconds: result.retryAfterSeconds,
+        visuals: result.visuals,
       });
       return;
     }

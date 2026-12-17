@@ -211,9 +211,22 @@ export async function generateDiagramVisual(params: {
   question: string;
   pdfFinding?: PdfFinding;
   history?: ConversationTurn[];
+  preferredFormatOverride?: 'svg' | 'mermaid';
+  fallbackSubtitlePrefix?: string;
 }): Promise<{ artifact: DiagramVisualArtifact | null; explanationHint: string; errorMessage?: string }> {
-  const { question, pdfFinding, history = [] } = params;
-  const { category, preferredFormat } = detectDiagramCategory(question);
+  const {
+    question,
+    pdfFinding,
+    history = [],
+    preferredFormatOverride,
+    fallbackSubtitlePrefix,
+  } = params;
+  const detected = detectDiagramCategory(question);
+  const category: DiagramCategory =
+    preferredFormatOverride === 'svg' && detected.preferredFormat !== 'svg'
+      ? 'educational'
+      : detected.category;
+  const preferredFormat = preferredFormatOverride || detected.preferredFormat;
 
   if (!isGeminiConfigured()) {
     return {
@@ -316,6 +329,15 @@ Return structured JSON with title, subtitle, diagramFormat ("mermaid" or "svg"),
       return { ok: false as const, reason: 'Diagram architect returned empty diagram code.' };
     }
 
+    const formatSubtitle = (rawSub?: string, fmt?: 'svg' | 'mermaid') => {
+      const cleaned = rawSub?.trim();
+      if (!fallbackSubtitlePrefix) return cleaned || undefined;
+      const prefix =
+        fallbackSubtitlePrefix ||
+        (fmt === 'svg' ? 'Alternative Labeled SVG Illustration' : 'Alternative Mermaid Diagram');
+      return cleaned ? `${prefix} · ${cleaned}` : prefix;
+    };
+
     if (chosenFormat === 'svg') {
       const sanitizedSvg = sanitizeSvgMarkup(rawCode);
       if (!sanitizedSvg) {
@@ -329,11 +351,11 @@ Return structured JSON with title, subtitle, diagramFormat ("mermaid" or "svg"),
           diagramFormat: 'svg' as const,
           diagramCategory: category,
           title: parsed.title?.trim() || 'Visual Diagram',
-          subtitle: parsed.subtitle?.trim() || undefined,
+          subtitle: formatSubtitle(parsed.subtitle, 'svg'),
           code: sanitizedSvg,
         },
         explanationHint:
-          parsed.explanationHint?.trim() || `Generated labeled SVG diagram: ${parsed.title || category}.`,
+          parsed.explanationHint?.trim() || `Created a labeled SVG illustration: ${parsed.title || category}.`,
       };
     }
 
@@ -350,12 +372,12 @@ Return structured JSON with title, subtitle, diagramFormat ("mermaid" or "svg"),
         diagramFormat: 'mermaid' as const,
         diagramCategory: category,
         title: parsed.title?.trim() || 'Technical Diagram',
-        subtitle: parsed.subtitle?.trim() || undefined,
+        subtitle: formatSubtitle(parsed.subtitle, 'mermaid'),
         code: sanitizedMermaid,
       },
       explanationHint:
         parsed.explanationHint?.trim() ||
-        `Generated Mermaid ${category.replace(/_/g, ' ')}: ${parsed.title || 'Diagram'}.`,
+        `Created a Mermaid ${category.replace(/_/g, ' ')}: ${parsed.title || 'Diagram'}.`,
     };
   };
 

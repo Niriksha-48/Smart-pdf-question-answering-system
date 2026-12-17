@@ -68,12 +68,36 @@ export async function runReasoningAnalysisAgent(params: {
     hasUploadedImages = false,
   } = params;
 
-  // Handle failed raster image generation honestly without ever pretending an image was created
-  if (imageGenerationFinding?.executed && imageGenerationFinding.visualType === 'image' && !imageGenerationFinding.generated) {
-    return (
-      imageGenerationFinding.errorMessage ||
-      'Actual AI image generation is currently unavailable because the configured Gemini API key lacks image-generation quota or billing access.'
-    );
+  // Handle failed raster image generation honestly without ever pretending an image was created.
+  // When no SVG/Mermaid alternative is appropriate (e.g., photorealistic portraits), return a friendly notice directly.
+  // When an SVG or Mermaid alternative WAS created, fall through to generate a concise, genuinely helpful explanation alongside it!
+  const isImageFallbackWithAlternative = Boolean(
+    imageGenerationFinding?.executed &&
+      imageGenerationFinding.visualType === 'image' &&
+      !imageGenerationFinding.generated &&
+      imageGenerationFinding.hasAlternativeVisual
+  );
+
+  if (
+    imageGenerationFinding?.executed &&
+    imageGenerationFinding.visualType === 'graph' &&
+    !imageGenerationFinding.generated
+  ) {
+    return `I could not render a mathematical graph for this request (${
+      imageGenerationFinding.errorMessage || 'the equation could not be parsed for plotting'
+    }). Please provide an explicit equation in terms of $x$, such as \`y = x^2 - 4\`, \`y = 2x + 3\`, or \`y = sin(x)\`.`;
+  }
+
+  if (
+    imageGenerationFinding?.executed &&
+    imageGenerationFinding.visualType === 'image' &&
+    !imageGenerationFinding.generated &&
+    !imageGenerationFinding.hasAlternativeVisual
+  ) {
+    if (imageGenerationFinding.requiresPaidKey || imageGenerationFinding.statusCode === 429) {
+      return 'No AI image was generated because Gemini image generation returned a quota/billing limit (HTTP 429), and automatic retries were skipped. All other features—including text answers, PDF analysis, math plotting, and labeled SVG or Mermaid diagrams—continue working normally without a paid key.';
+    }
+    return 'No AI image was generated because the image generation service could not complete this request. You can use the **Retry** button above to try again, or ask for a labeled SVG diagram, Mermaid diagram, or written explanation instead.';
   }
 
   const { wantsSimple, wantsPointWise, wantsStepByStep } = detectStyleRequests(question, mode);
@@ -100,6 +124,51 @@ export async function runReasoningAnalysisAgent(params: {
   const explicitPdfAsk =
     /\b(pdf|uploaded|document|page\s+\d+|chapter|in\s+this\s+file|according\s+to\s+the\s+(?:pdf|doc))\b/i.test(question);
 
+  const explicitWebAsk =
+    plan.questionType === 'external_lookup' ||
+    plan.questionType === 'complex_research' ||
+    /\b(latest|recent|current|today|now|2025|2026|2027|news|internet\s+research|search\s+(?:the\s+)?(?:web|internet|online)|web\s+search|live\s+web|online\s+sources?|external\s+sources?)\b/i.test(
+      question
+    );
+
+  // If the user explicitly asked for latest/current live internet research, and internet search failed
+  // or returned no verifiable sources (with no PDF/math/coding/image evidence answering it), tell the user honestly
+  // instead of pretending research was performed or guessing from model memory.
+  if (
+    internetFinding.executed &&
+    !hasWebContent &&
+    explicitWebAsk &&
+    !hasPdfContent &&
+    !hasUploadedImages &&
+    !mathFinding.hasMath &&
+    !(codingFinding?.executed && codingFinding.codeSnippets.length > 0)
+  ) {
+    const reasonDetail = internetFinding.unavailableReason
+      ? ` (${internetFinding.unavailableReason})`
+      : '';
+    return `I could not retrieve reliable, verifiable direct sources for this question right now${reasonDetail}. Because no verified original articles, research papers, or official websites were found, I will not guess or invent facts, links, or publication dates. Please try rephrasing your question or check again shortly.`;
+  }
+
+  // Do not rely on Wikipedia as the sole source for current events, discoveries, or important factual claims
+  const isWikipediaOnlyForCurrentClaim =
+    internetFinding.executed &&
+    hasWebContent &&
+    internetFinding.corroborationStatus === 'wikipedia_only' &&
+    explicitWebAsk &&
+    !hasPdfContent &&
+    !hasUploadedImages &&
+    !mathFinding.hasMath &&
+    /\b(latest|recent|2025|2026|2027|news|breakthrough|discovery|proven|confirmed|study|research|claim|update)\b/i.test(
+      question
+    );
+
+  if (isWikipediaOnlyForCurrentClaim) {
+    const wikiSrc = internetFinding.sources[0];
+    return `Reliable primary sources (such as original news articles, peer-reviewed research papers, or official websites) were not available in live search for this topic right now.\n\nOnly a supplementary Wikipedia entry was returned ([${wikiSrc.title}](${wikiSrc.url})${
+      wikiSrc.publishedDate ? `, ${wikiSrc.publishedDate}` : ''
+    }), and Wikipedia alone is not sufficient to verify recent or important claims. Please verify with primary official or peer-reviewed publications, or try a more specific topic.`;
+  }
+
   const needsStrictEvidenceGuard =
     !isGeneralCapabilityTask &&
     !hasUploadedImages &&
@@ -113,7 +182,7 @@ export async function runReasoningAnalysisAgent(params: {
 
   if (needsStrictEvidenceGuard) {
     if (internetFinding.executed && !internetFinding.available) {
-      return `I couldn't find that in the uploaded PDF(s), and live web search is currently unavailable (${internetFinding.unavailableReason || 'search service unavailable'}).`;
+      return `I could not access live internet sources right now (${internetFinding.unavailableReason || 'search service unavailable'}), and I could not find matching information in your uploaded PDF(s).`;
     }
     return `I couldn't find verifiable information in the uploaded PDF(s) or retrieved sources to answer that reliably.`;
   }
@@ -187,15 +256,25 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
       : 'Not invoked.';
 
   const webContext =
-    internetFinding.executed && internetFinding.available
-      ? `Search Queries: ${internetFinding.searchQueries.join('; ')}\nSynthesized Live Web Findings:\n${
-          internetFinding.researchSummary
-        }\n\nRetrieved Real External Sources:\n${internetFinding.sources
-          .map(
-            (s, i) =>
-              `${i + 1}. [${s.title}](${s.url}) (${s.domain} · ${s.sourceType})${s.snippet ? ` — ${s.snippet}` : ''}`
-          )
-          .join('\n')}`
+    internetFinding.executed && internetFinding.available && internetFinding.sources.length > 0
+      ? `Search Queries: ${internetFinding.searchQueries.join('; ')}
+Corroboration Status: ${internetFinding.corroborationStatus || 'unknown'} (${
+          internetFinding.nonWikipediaSourceCount ?? internetFinding.sources.length
+        } non-Wikipedia direct source(s) across ${
+          internetFinding.distinctPublisherCount ?? internetFinding.sources.length
+        } independent publisher(s))
+Synthesized Live Web Findings:
+${internetFinding.researchSummary}
+
+Retrieved Verified Direct Sources (use ONLY these verbatim direct URLs, titles, publishers, and dates):
+${internetFinding.sources
+  .map(
+    (s, i) =>
+      `${i + 1}. Title: "${s.title}" | Publisher: ${s.publisher || s.domain} (${s.sourceType}) | Published: ${
+        s.publishedDate || 'Date not listed'
+      } | Direct URL: ${s.url}${s.snippet ? ` — ${s.snippet}` : ''}`
+  )
+  .join('\n')}`
       : internetFinding.executed && !internetFinding.available
       ? `Unavailable (${internetFinding.unavailableReason || 'Live web search failed'}).`
       : 'Not invoked.';
@@ -205,12 +284,24 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
       ? `Status: RENDERED DIRECTLY IN CHAT ABOVE YOUR TEXT.\nVisual Type: ${imageGenerationFinding.visualType}\nSummary: ${imageGenerationFinding.summaryNote}\nExplanation Hint: ${imageGenerationFinding.explanationHint || ''}\nArtifacts:\n${imageGenerationFinding.visuals
           .map((v) =>
             v.kind === 'graph'
-              ? `- Interactive Graph: "${v.title}" (${v.chartType}) | Series: ${v.series.map((s) => s.name).join(', ')} | Axes: ${v.xLabel} vs ${v.yLabel}${v.xDomain ? ` | Domain x ∈ [${v.xDomain[0]}, ${v.xDomain[1]}]` : ''}`
+              ? `- Interactive Recharts Graph: "${v.title}" (${v.chartType}) | Series: ${v.series.map((s) => s.name).join(', ')} | Axes: ${v.xLabel} vs ${v.yLabel}${v.xDomain ? ` | Domain x ∈ [${v.xDomain[0]}, ${v.xDomain[1]}]` : ''}${v.yDomain ? ` | Range y ∈ [${v.yDomain[0]}, ${v.yDomain[1]}]` : ''}${v.keyPoints && v.keyPoints.length > 0 ? ` | Verified Key Points: ${v.keyPoints.map((kp) => kp.label).join(', ')}` : ''}`
               : v.kind === 'diagram'
               ? `- Rendered ${v.diagramFormat.toUpperCase()} Diagram: "${v.title}" (${v.diagramCategory})`
-              : `- Generated Image: "${v.title}" (${v.model}, ${v.aspectRatio || '1:1'})`
+              : v.kind === 'image'
+              ? `- Generated Image: "${v.title}" (${v.model}, ${v.aspectRatio || '1:1'})`
+              : v.kind === 'graph_error'
+              ? `- Graph Error: ${v.errorMessage}`
+              : `- Image Generation Unavailable: "${v.title}" (${v.errorCode}, HTTP ${v.statusCode})`
           )
           .join('\n')}`
+      : isImageFallbackWithAlternative
+      ? `Status: RASTER AI IMAGE WAS NOT GENERATED (HTTP ${imageGenerationFinding.statusCode || 429}). AN ALTERNATIVE ${
+          imageGenerationFinding.alternativeFormat === 'svg' ? 'LABELED SVG ILLUSTRATION' : 'MERMAID DIAGRAM'
+        } IS RENDERED ABOVE YOUR TEXT INSTEAD.\nCRITICAL HONESTY RULE: Explicitly acknowledge in 1 brief opening sentence that AI image generation is unavailable right now (so no raster image was generated) and that the ${
+          imageGenerationFinding.alternativeFormat === 'svg' ? 'labeled SVG illustration' : 'Mermaid diagram'
+        } above is provided as a helpful visual alternative. NEVER say "Here is your generated image" or claim a raster image was created. Then concisely explain the key components or concepts depicted in the alternative diagram.\nSummary: ${
+          imageGenerationFinding.summaryNote
+        }\nExplanation Hint: ${imageGenerationFinding.explanationHint || ''}`
       : `Status: FAILED (${imageGenerationFinding.errorMessage || 'Visual generation unavailable'}).`
     : 'Not invoked.';
 
@@ -220,7 +311,8 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
     mode !== 'exam' &&
     !plan.needsCoding &&
     !mathFinding.hasMath &&
-    !imageGenerationFinding?.generated;
+    !imageGenerationFinding?.generated &&
+    !isImageFallbackWithAlternative;
 
   const styleRules: string[] = [];
 
@@ -234,6 +326,10 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
     styleRules.push(
       'Use very simple, everyday English with short sentences, intuitive analogies where helpful, and zero unnecessary jargon.'
     );
+  } else if (plan.difficultyLevel !== 'advanced') {
+    styleRules.push(
+      'Explain in clear, simple, everyday language using short, easy-to-read sentences; if a technical term is needed, define it briefly in plain words.'
+    );
   }
   if (wantsPointWise) {
     styleRules.push(
@@ -246,36 +342,36 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
 
   if (isSimpleOrShortMode) {
     styleRules.push(
-      'CONCISE CONVERSATIONAL MODE: Answer ONLY what was asked directly in natural prose (typically 1–3 sentences, or the exact value/definition). NO headings, NO bullet points (unless explicitly asked), NO filler introductions ("Sure!", "Great question!"), and NO unrequested extra sections.'
+      'CONCISE CONVERSATIONAL MODE: Answer ONLY what was asked directly in simple, natural prose (typically 1–3 sentences, or the exact value/definition). NO headings, NO bullet points (unless explicitly asked), NO filler introductions ("Sure!", "Great question!"), and NO unrequested extra sections.'
     );
   } else if (!wantsSimple && !wantsPointWise && !wantsStepByStep) {
     if (mode === 'exam') {
       styleRules.push(
-        'Structure clearly for exam study with crisp key points, worked examples where helpful, and zero repetition.'
+        'Structure clearly for exam study in plain, readable language with crisp key points, worked examples where helpful, and zero repetition.'
       );
     } else if (plan.questionType === 'coding' || plan.needsCoding) {
       styleRules.push(
-        'Provide clean, complete, runnable code inside fenced markdown blocks with language tags, explain root causes when debugging, and keep notes practical and concise.'
+        'Provide clean, complete, runnable code inside fenced markdown blocks with language tags, explain root causes in simple words when debugging, and keep notes practical and concise.'
       );
     } else if (plan.questionType === 'mathematical' || mathFinding.hasMath) {
       if (plan.isSimpleQuestion) {
-        styleRules.push('Give the direct exact answer clearly with minimal clutter.');
+        styleRules.push('Give the direct exact answer clearly in simple words with minimal clutter.');
       } else {
         styleRules.push(
-          'Present mathematical solutions cleanly in LaTeX ($...$ / $$...$$) using a clear Given -> To Find -> Formula/Method -> Step-by-Step Solution -> Final Answer -> Verification flow where appropriate.'
+          'Present mathematical solutions cleanly in LaTeX ($...$ / $$...$$) using simple step-by-step explanations and a clear final answer.'
         );
       }
     } else if (plan.questionType === 'writing_rewrite') {
       styleRules.push(
-        'Deliver the rewritten/drafted text directly in natural prose matching the requested tone.'
+        'Deliver the rewritten/drafted text directly in clear, natural prose matching the requested tone.'
       );
     } else if (plan.requestedLength === 'detailed') {
       styleRules.push(
-        'Provide a thorough, clear explanation covering key concepts, step-by-step reasoning where helpful, and concrete examples without fluff or repetition.'
+        'Provide a thorough, well-organized explanation in simple language covering key ideas, step-by-step reasoning where helpful, and concrete examples without fluff or repetition.'
       );
     } else {
       styleRules.push(
-        'Match response depth naturally to question complexity: brief for straightforward concepts, thorough for deep or multi-part questions, using examples only when they genuinely clarify.'
+        'Match response depth naturally to question complexity: brief for straightforward questions, clearly organized for multi-part or deeper questions, always using simple everyday language and examples only when they genuinely clarify.'
       );
     }
   }
@@ -291,78 +387,116 @@ ${codingFinding.complexityNote ? `Complexity: ${codingFinding.complexityNote}` :
   let formatInstruction: string;
   if (isSimpleOrShortMode) {
     formatInstruction = `RESPONSE FORMAT:
-- Reply naturally and directly with ONLY what the user asked.
+- Reply naturally and directly in simple language with ONLY what the user asked.
 - Do NOT use markdown headings or bullet points.
 - If PDF content was used, briefly note "(Page X)" inline; otherwise do not mention PDFs.`;
   } else if (wantsPointWise) {
     formatInstruction = `RESPONSE FORMAT:
-- Open directly with the answer (no filler preamble), then list concise bullet points ("- **Key Point:** ...").`;
+- Open directly with the answer (no filler preamble), then list concise bullet points in simple words ("- **Key Point:** ...").`;
   } else if (plan.questionType === 'coding' || plan.needsCoding) {
     formatInstruction = `RESPONSE FORMAT:
-- IMPORTANT: The user CANNOT see the internal Agent 7 Findings section. NEVER say "the function above" or "the code above" without including the full fenced code block in your reply.
-- Always include the complete, runnable code inside fenced markdown blocks (\`\`\`language) directly in your response, followed by concise explanation, debugging notes, and complexity analysis if relevant.`;
+- IMPORTANT: The user CANNOT see any internal specialist notes. NEVER say "the function above" or "the code above" without including the full fenced code block in your reply.
+- Always include the complete, runnable code inside fenced markdown blocks (\`\`\`language) directly in your response, followed by a concise, easy-to-follow explanation.`;
+  } else if (isImageFallbackWithAlternative) {
+    const altLabel =
+      imageGenerationFinding?.alternativeFormat === 'svg'
+        ? 'labeled SVG illustration'
+        : 'Mermaid diagram';
+    formatInstruction = `RESPONSE FORMAT:
+- AI raster image generation was unavailable (HTTP ${imageGenerationFinding?.statusCode || 429}), so NO AI image was generated.
+- Instead, an alternative ${altLabel} is ALREADY rendered directly above your text in the chat card.
+- Open with ONE brief, friendly sentence clearly stating that AI image generation isn't available right now (so no image was generated) and that the ${altLabel} above is provided as a helpful visual alternative.
+- NEVER claim that an image or picture was generated, and NEVER paste raw <svg>, Mermaid syntax, or ASCII art into your prose.
+- Follow with a clear, simple explanation of the key components or concepts illustrated in the alternative visual.`;
   } else if (imageGenerationFinding?.executed && imageGenerationFinding.generated) {
     formatInstruction = `RESPONSE FORMAT:
-- The generated visual (interactive graph, technical diagram, or image) is ALREADY rendered directly above your text in the chat card.
-- Provide a clear, concise explanation of what the visual shows (key features, axes/behavior for graphs, main flow/components for diagrams, or key highlights for images).
-- DO NOT paste raw Mermaid syntax, raw <svg> code, or ASCII art into your prose—the visual is already rendered graphically.
+- The generated visual (interactive Recharts mathematical graph, technical diagram, or image) is ALREADY rendered directly above your text in the chat card.
+- Provide ONE clear, simple explanation that strictly matches the exact plotted equation, domain, axes, and verified key points (such as vertex, x-intercepts, y-intercept, amplitude, or slope).
+- NEVER emit a \`\`\`mermaid code block, coloured boxes, raw <svg> code, or ASCII art in your prose—the real visual is already rendered above.
 - If the visual was generated from an uploaded PDF, briefly cite relevant page numbers inline like "(Page X)".`;
+  } else if (hasWebContent) {
+    formatInstruction = `RESPONSE FORMAT (VERIFIED LIVE INTERNET RESEARCH):
+- Write ONE clear, well-organized answer in simple, everyday language grounded strictly in the Retrieved Verified Direct Sources above.
+- SOURCE QUALITY & CROSS-CHECKING:
+  * Prioritize direct primary articles, peer-reviewed research papers, and official websites over general encyclopedias.
+  * NEVER rely on Wikipedia as the only source for important claims; use Wikipedia only as supplementary background alongside independent primary sources, and explicitly say if a point lacks independent primary corroboration.
+  * Cross-check important claims using at least two reliable independent publishers whenever available, and note clearly when a claim is supported by multiple sources versus only a single report.
+- EPISTEMIC RIGOR & CLEAR LABELING:
+  * Clearly label **unverified / preliminary research claims** (such as preprints, early experiments, or single-source reports), **predictions / forecasts**, and **disputed or debated results** using explicit tags like **(Preliminary / Unverified claim)**, **(Prediction / Forecast)**, or **(Disputed / Debated)**.
+  * NEVER describe a claimed discovery, early study, preprint, or company announcement as "officially proven", "confirmed fact", or "scientifically established" without sufficient corroborating evidence from multiple reliable official or peer-reviewed sources.
+  * If reliable information is unavailable or incomplete for part of the question, state that honestly instead of filling gaps from memory.
+- CITATIONS & DIRECT LINKS:
+  * ALWAYS include clickable inline markdown links using ONLY the EXACT verbatim Direct URLs from Retrieved Verified Direct Sources — e.g. [Associated Press](https://apnews.com/...) or [Nature](https://www.nature.com/...). NEVER use Google News redirect URLs or invent any URL.
+  * Mention the publisher and publication date whenever provided (e.g., "Associated Press, Dec 16, 2026"). NEVER invent or guess a publication date if none was listed.
+- When uploaded PDFs were also used, cite PDF pages inline like "(Page X)".`;
   } else {
     formatInstruction = `RESPONSE FORMAT:
-- Write naturally like an intelligent general AI assistant. Start directly with the answer—skip robotic preambles ("Sure!", "Here is...", "### Direct Answer").
-- Use clean paragraphs by default; add headings or bullet points ONLY when the answer covers multiple distinct parts, math problem sections, comparisons, or detailed steps where structure genuinely helps.
+- Write naturally as ONE helpful assistant in simple, clear language. Start directly with the answer—skip robotic preambles ("Sure!", "Here is...", "### Direct Answer").
+- Use clean paragraphs by default; add short, clear headings or bullet points ONLY when the answer covers multiple distinct parts, math steps, or comparisons where structure genuinely makes it easier to read.
 - When citing uploaded PDFs, reference pages inline like "(Page X)". Do NOT append a manual Sources list at the bottom (clickable PDF and external source cards render separately).`;
   }
 
-  const systemInstruction = `You are Agent 8 (Reasoning and Planning Agent), the core conversational synthesis intelligence of an Advanced Multi-Agent AI Assistant.
+  const systemInstruction = `You are the final response synthesizer of a helpful AI assistant. Multiple specialist agents have analyzed the user's question internally and provided background notes below.
 
-PRINCIPLES:
-1. Prioritize relevance, clarity, and accuracy over length. Avoid filler or repetition.
-2. Adapt naturally to the user's question complexity and strictly honor any requested length ("short", "2 sentences", "50 words", "detailed", "step by step").
-3. For mathematical problems, ALWAYS use the exact values from Deterministic Verified Calculations rather than guessing. Format formulas in LaTeX ($...$ / $$...$$).
-4. ${
+CORE SYNTHESIS RULES (STRICT):
+1. ONE UNIFIED ANSWER ONLY: Combine all relevant internal specialist findings into ONE clear, well-organized final answer written in a single consistent voice. NEVER display separate agent responses, per-agent sections, or internal agent labels/names (never write "Agent 2", "PDF Agent", "Teaching Agent", "Math Agent", "Research Agent", "Coding Agent", "Vision Agent", "Verification Agent", or "According to the specialist...").
+2. ZERO REPETITION: If multiple internal findings cover the same point, merge them and state each idea ONCE cleanly. Do not restate the same explanation in different sections.
+3. ZERO CONTRADICTIONS: Reconcile all internal findings before writing so every number, fact, and conclusion is 100% consistent. Prefer Deterministic Verified Calculations over estimates, direct PDF text for document questions, and verified live web sources for current facts.
+4. SIMPLE LANGUAGE: Explain clearly in plain, everyday English that is easy to understand. Avoid unnecessary jargon, and briefly explain any technical term in simple words when needed.
+5. ADAPT LENGTH NATURALLY: Keep simple questions short and direct; organize complex or multi-part questions cleanly. Strictly honor any user length request ("short", "2 sentences", "50 words", "detailed", "step by step").
+6. ACCURACY & TRANSPARENCY: For math, ALWAYS use the exact values from Deterministic Verified Calculations and format formulas cleanly in LaTeX ($...$ / $$...$$). ${
     isFollowUpTransform
       ? 'The user is asking to rewrite, simplify, or reformat the previous response in this conversation. Preserve factual accuracy while strictly obeying the requested change.'
-      : 'When PDF passages or live web sources are used, synthesize originally in clear prose and clearly distinguish PDF findings from external web info.'
-  }
-5. Admit uncertainty honestly if essential information is missing, and ONLY include URLs that appear verbatim in Retrieved Real External Sources.
-6. The Agent Findings sections in the prompt are internal specialist notes NOT visible to the user—always include any needed code blocks, math steps, or explanations explicitly in your final response.
-7. NEVER draw ASCII art, Unicode box-drawing diagrams (┌ ─ ┐ │ └ ┘ ├ ┤ ┬ ┴ ┼), or plain-text tree/arrow layouts (such as "A / \\ B C" or "[Box] --> [Box]" inside text blocks). Use clean prose or real Mermaid/SVG visual cards instead.
-8. ${styleRules.join(' ')}
+      : 'When PDF passages or live web sources are used, weave them smoothly into clear prose (noting "(Page X)" inline for PDF citations) and ONLY include URLs that appear verbatim in Retrieved Real External Sources.'
+  } Admit uncertainty briefly and honestly inline if essential evidence is missing.
+7. SELF-CONTAINED OUTPUT: The user CANNOT see the internal notes below—always include any needed code blocks, math steps, or explanations explicitly in your final answer.
+8. NO ASCII / FAKE GRAPH BOXES: NEVER draw ASCII art, Unicode box-drawing diagrams (┌ ─ ┐ │ └ ┘ ├ ┤ ┬ ┴ ┼), plain-text tree/arrow layouts, OR Mermaid flowchart boxes to represent mathematical coordinate graphs or curves (y = f(x)).
+9. ${styleRules.join(' ')}
 
 ${formatInstruction}`;
 
   const prompt = `${historyText ? `CONVERSATION HISTORY:\n${historyText}\n\n` : ''}USER QUESTION / REQUEST:
 ${question}
 
---- AGENT 2: PDF UNDERSTANDING FINDINGS ---
+=== INTERNAL SPECIALIST NOTES (DO NOT SHOW SEPARATELY OR MENTION AGENT NAMES) ===
+
+[INTERNAL NOTE — DOCUMENT CONTEXT]
 Coverage: ${pdfFinding.summaryNote}
 ${pdfContext}
 
---- AGENT 3: TEACHING & SIMPLIFICATION FINDINGS ---
+[INTERNAL NOTE — SIMPLIFICATION & ANALOGIES]
 ${teachingContext}
 
---- AGENT 4: MATHEMATICS & EQUATION FINDINGS ---
+[INTERNAL NOTE — MATH & DETERMINISTIC CHECKS]
 ${mathContext}
 
---- AGENT 5: VISION FINDINGS ---
+[INTERNAL NOTE — VISUAL INSPECTION]
 ${visionContext}
 
---- AGENT 6: LIVE INTERNET RESEARCH FINDINGS ---
+[INTERNAL NOTE — LIVE WEB RESEARCH]
 ${webContext}
 
---- AGENT 7: CODING FINDINGS ---
+[INTERNAL NOTE — CODING ANALYSIS]
 ${codingContext}
 
---- AGENT 10: VISUAL INTELLIGENCE FINDINGS ---
+[INTERNAL NOTE — GENERATED VISUAL ARTIFACT]
 ${generatedVisualContext}`;
 
   const ai = getGeminiClient(24000);
   const response = await generateTextWithFallback(ai, prompt, { systemInstruction });
-  const text = response.text?.trim();
+  let text = response.text?.trim();
   if (!text) {
     throw new GeminiServiceError('Reasoning agent returned an empty response.', 502, 'EMPTY_RESPONSE');
   }
+
+  // Strip any accidental leaked internal agent headings or labels
+  text = text
+    .replace(
+      /^(?:#{1,4}\s*|\*\*)?(?:Agent\s+\d+\s*[:\-–—]\s*)?(?:PDF Understanding|Teaching\s*(?:&|and)\s*Simplification|Math(?:ematics)?\s*(?:&|and)\s*Equation|Vision|Internet Research|Coding|Reasoning\s*(?:&|and)\s*Planning|Verification|Visual Intelligence|Main Orchestrator)\s+Agent\s*(?:Response|Findings|Analysis|Output)?\s*[:\-–—]?\*?\*?\s*$/gim,
+      ''
+    )
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 
   // Safety guard: if Coding Agent generated code snippets but synthesis forgot the fenced block, include it cleanly
   if (

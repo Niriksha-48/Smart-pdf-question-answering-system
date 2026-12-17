@@ -156,16 +156,121 @@ export function sampleMathFunction(
     return { points: [], validCount: 0, yMin: -10, yMax: 10, keyPoints: [] };
   }
 
-  // Extract notable points (y-intercept if in range, global min/max in domain)
+  // Extract notable mathematical points: y-intercept, x-intercepts (roots), and local extrema (vertex)
   const keyPoints: Array<{ label: string; x: number; y: number }> = [];
-  if (lo <= 0 && hi >= 0) {
+  const evalAt = (valX: number): number | null => {
     try {
-      const y0 = compiled.evaluate({ x: 0, pi: Math.PI, e: Math.E });
-      if (typeof y0 === 'number' && Number.isFinite(y0) && Math.abs(y0) <= absLimit) {
-        keyPoints.push({ label: `y-intercept (0, ${roundClean(y0, 2)})`, x: 0, y: roundClean(y0, 4) });
-      }
+      const r = compiled.evaluate({ x: valX, pi: Math.PI, e: Math.E });
+      return typeof r === 'number' && Number.isFinite(r) && Math.abs(r) <= absLimit ? r : null;
     } catch {
-      // Undefined at x=0
+      return null;
+    }
+  };
+
+  // 1. Local extrema (turning points / parabola vertex) via finite-difference slope sign change + golden-section refinement
+  const extrema: Array<{ x: number; y: number; kind: 'min' | 'max' }> = [];
+  for (let i = 1; i < points.length - 1; i++) {
+    const pPrev = points[i - 1];
+    const pCurr = points[i];
+    const pNext = points[i + 1];
+    if (pPrev.y === null || pCurr.y === null || pNext.y === null) continue;
+    const isMin = pCurr.y <= pPrev.y && pCurr.y <= pNext.y && (pCurr.y < pPrev.y || pCurr.y < pNext.y);
+    const isMax = pCurr.y >= pPrev.y && pCurr.y >= pNext.y && (pCurr.y > pPrev.y || pCurr.y > pNext.y);
+    if (!isMin && !isMax) continue;
+
+    // Refine with ternary search on [pPrev.x, pNext.x]
+    let a = pPrev.x;
+    let b = pNext.x;
+    for (let iter = 0; iter < 24; iter++) {
+      const m1 = a + (b - a) / 3;
+      const m2 = b - (b - a) / 3;
+      const y1 = evalAt(m1);
+      const y2 = evalAt(m2);
+      if (y1 === null || y2 === null) break;
+      if (isMin ? y1 < y2 : y1 > y2) b = m2;
+      else a = m1;
+    }
+    const exX = roundClean((a + b) / 2, 2);
+    const exYVal = evalAt(exX);
+    if (exYVal !== null) {
+      const exY = roundClean(exYVal, 2);
+      if (!extrema.some((e) => Math.abs(e.x - exX) < 0.08)) {
+        extrema.push({ x: exX, y: exY, kind: isMin ? 'min' : 'max' });
+      }
+    }
+  }
+
+  // 2. y-intercept at x = 0
+  let yIntercept: number | null = null;
+  if (lo <= 0 && hi >= 0) {
+    const y0 = evalAt(0);
+    if (y0 !== null) {
+      yIntercept = roundClean(y0, 2);
+    }
+  }
+
+  // Add Vertex (if single global turning point, like a parabola) or first local extremum
+  if (extrema.length === 1) {
+    const v = extrema[0];
+    const sameAsYInt = yIntercept !== null && Math.abs(v.x) < 0.02 && Math.abs(v.y - yIntercept) < 0.02;
+    const isOrigin = sameAsYInt && Math.abs(v.y) < 0.02;
+    keyPoints.push({
+      label: isOrigin
+        ? `Vertex & intercepts (${v.x}, ${v.y})`
+        : sameAsYInt
+          ? `Vertex & y-intercept (${v.x}, ${v.y})`
+          : `Vertex (${v.x}, ${v.y})`,
+      x: v.x,
+      y: v.y,
+    });
+    if (!sameAsYInt && yIntercept !== null) {
+      keyPoints.push({ label: `y-intercept (0, ${yIntercept})`, x: 0, y: yIntercept });
+    }
+  } else if (yIntercept !== null) {
+    keyPoints.push({ label: `y-intercept (0, ${yIntercept})`, x: 0, y: yIntercept });
+  }
+
+  // 3. x-intercepts (roots where y = 0) via exact hits & bisection across sign changes
+  const roots: number[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const curr = points[i];
+    if (curr.y === null) continue;
+    if (Math.abs(curr.y) < 1e-6) {
+      const rx = roundClean(curr.x, 2);
+      if (!roots.some((r) => Math.abs(r - rx) < 0.08)) roots.push(rx);
+      continue;
+    }
+    if (i > 0) {
+      const prev = points[i - 1];
+      if (prev.y !== null && prev.y * curr.y < 0) {
+        let a = prev.x;
+        let b = curr.x;
+        let ya = prev.y;
+        for (let iter = 0; iter < 28; iter++) {
+          const mid = (a + b) / 2;
+          const ym = evalAt(mid);
+          if (ym === null) break;
+          if (Math.abs(ym) < 1e-7) {
+            a = b = mid;
+            break;
+          }
+          if (ya * ym <= 0) b = mid;
+          else {
+            a = mid;
+            ya = ym;
+          }
+        }
+        const rx = roundClean((a + b) / 2, 2);
+        const checkY = evalAt(rx);
+        if (checkY !== null && Math.abs(checkY) < 0.05 && !roots.some((r) => Math.abs(r - rx) < 0.08)) {
+          roots.push(rx);
+        }
+      }
+    }
+  }
+  for (const r of roots.slice(0, 4)) {
+    if (!keyPoints.some((kp) => Math.abs(kp.x - r) < 0.05 && Math.abs(kp.y) < 0.05)) {
+      keyPoints.push({ label: `x-intercept (${r}, 0)`, x: r, y: 0 });
     }
   }
 
@@ -176,26 +281,158 @@ export function sampleMathFunction(
   return { points, validCount, yMin, yMax, keyPoints };
 }
 
+const ALLOWED_MATH_IDENTIFIERS = new Set([
+  'x',
+  'pi',
+  'e',
+  'sin',
+  'cos',
+  'tan',
+  'sec',
+  'csc',
+  'cot',
+  'asin',
+  'acos',
+  'atan',
+  'sinh',
+  'cosh',
+  'tanh',
+  'sqrt',
+  'cbrt',
+  'abs',
+  'log',
+  'ln',
+  'log10',
+  'exp',
+  'floor',
+  'ceil',
+]);
+
+/**
+ * Trims trailing English prose or sentence punctuation from a raw equation RHS
+ * (e.g. "x² - 4.\nShow the x-axis" -> "x² - 4", "2x + 3 for x from -5 to 5" -> "2x + 3")
+ * while keeping decimals (0.5x), superscripts (x²), and valid math function identifiers intact.
+ */
+function cleanRawEquationRhs(rawCandidate: string): string {
+  // Cut at newline, sentence-ending period (not decimal digits), semicolon, question/exclamation marks
+  let cleaned = rawCandidate
+    .split(/\r?\n|[;?!]|(?<![0-9])\.(?![0-9])|\.(?=\s|$)/)[0]
+    .trim();
+
+  // Walk character-by-character / token-by-token and stop as soon as we hit an unknown English word
+  // (like "Show", "Explain", "and", "from", "for", "with", "over", "where")
+  const tokenRegex = /[A-Za-z]+|[0-9]+(?:\.[0-9]+)?|[+\-*/^()²³⁴×÷−–—π√.,\s]/g;
+  const tokens = cleaned.match(tokenRegex) || [];
+  const kept: string[] = [];
+
+  for (const tok of tokens) {
+    if (/^[A-Za-z]+$/.test(tok)) {
+      const lower = tok.toLowerCase();
+      if (!ALLOWED_MATH_IDENTIFIERS.has(lower)) {
+        break;
+      }
+    }
+    kept.push(tok);
+  }
+
+  cleaned = kept
+    .join('')
+    .replace(/[.,:\s+\-*/]+$/, '')
+    .trim();
+
+  // Balance trailing unmatched closing parens if prose contained parentheticals
+  let depth = 0;
+  let validLen = 0;
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned[i] === '(') depth++;
+    else if (cleaned[i] === ')') {
+      if (depth === 0) break;
+      depth--;
+    }
+    validLen = i + 1;
+  }
+  cleaned = cleaned.slice(0, validLen).trim();
+
+  return cleaned;
+}
+
+function parseExplicitDomain(question: string): [number, number] | null {
+  const patterns = [
+    /\b(?:from|between)\s+(-?\d+(?:\.\d+)?)\s+(?:to|and)\s+(-?\d+(?:\.\d+)?)\b/i,
+    /\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]/,
+    /(-?\d+(?:\.\d+)?)\s*<=?\s*x\s*<=?\s*(-?\d+(?:\.\d+)?)/i,
+  ];
+  for (const p of patterns) {
+    const m = question.match(p);
+    if (m) {
+      const lo = Number(m[1]);
+      const hi = Number(m[2]);
+      if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo && hi - lo <= 1000) {
+        return [lo, hi];
+      }
+    }
+  }
+  return null;
+}
+
+function chooseSmartDomain(normalizedExpr: string, explicitDomain: [number, number] | null): [number, number] {
+  if (explicitDomain) return explicitDomain;
+  if (/\b(sin|cos|tan|sec|csc|cot)\b/i.test(normalizedExpr)) {
+    return [roundClean(-2 * Math.PI, 2), roundClean(2 * Math.PI, 2)];
+  }
+  if (/\b(log|ln|log10)\b/i.test(normalizedExpr)) {
+    return [0.05, 10];
+  }
+  if (/\bsqrt\b/i.test(normalizedExpr)) {
+    return [0, 10];
+  }
+
+  // For quadratics / polynomials (e.g., x^2, x^2 - 4, 2*x + 3), choose a crisp symmetric window
+  // around the vertex/roots so parabolas display a clean, unmistakable U-shape rather than squishing near y=0.
+  const isQuadraticLike = /\^2\b/.test(normalizedExpr) && !/\^[3-9]\b/.test(normalizedExpr);
+  if (isQuadraticLike) {
+    const probe = sampleMathFunction(normalizedExpr, -12, 12, 121);
+    const vertex = probe.keyPoints.find((kp) => /vertex/i.test(kp.label));
+    const roots = probe.keyPoints.filter((kp) => /x-intercept/i.test(kp.label));
+    const center = vertex ? Math.round(vertex.x) : 0;
+    const maxRootDist = roots.reduce((acc, r) => Math.max(acc, Math.abs(r.x - center)), 0);
+    const halfSpan = Math.max(5, Math.min(10, Math.ceil(maxRootDist + 3)));
+    return [center - halfSpan, center + halfSpan];
+  }
+
+  if (/\^3\b/.test(normalizedExpr)) {
+    return [-4, 4];
+  }
+
+  return [-10, 10];
+}
+
 /**
  * Fast deterministic extraction for obvious direct function plots when Gemini is unnecessary or as fallback.
  */
 function tryDeterministicGraphSpec(question: string): GraphVisualArtifact | null {
   const q = question.trim();
   const lower = q.toLowerCase();
+  const explicitDomain = parseExplicitDomain(q);
+
+  if (/\b(bar\s+chart|bar\s+graph|scatter\s+plot|table|tabular|data\s+points|csv|dataset)\b/i.test(lower)) {
+    return null;
+  }
 
   // Common named trigonometric/standard waves
   if (/\b(sine\s+wave|sin\s*\(?\s*x\s*\)?)\b/i.test(lower) && /\b(cosine\s+wave|cos\s*\(?\s*x\s*\)?)\b/i.test(lower)) {
-    const s1 = sampleMathFunction('sin(x)', -2 * Math.PI, 2 * Math.PI, 200);
-    const s2 = sampleMathFunction('cos(x)', -2 * Math.PI, 2 * Math.PI, 200);
+    const [xMin, xMax] = explicitDomain || [roundClean(-2 * Math.PI, 2), roundClean(2 * Math.PI, 2)];
+    const s1 = sampleMathFunction('sin(x)', xMin, xMax, 201);
+    const s2 = sampleMathFunction('cos(x)', xMin, xMax, 201);
     return {
       id: generateId(),
       kind: 'graph',
       chartType: 'function',
       title: 'Sine and Cosine Waves',
-      subtitle: 'y = sin(x) and y = cos(x) over [-2π, 2π]',
+      subtitle: `y = sin(x) and y = cos(x) over [${xMin}, ${xMax}]`,
       xLabel: 'x (radians)',
       yLabel: 'y',
-      xDomain: [roundClean(-2 * Math.PI, 2), roundClean(2 * Math.PI, 2)],
+      xDomain: [xMin, xMax],
       yDomain: [-1.25, 1.25],
       series: [
         { name: 'y = sin(x)', expression: 'sin(x)', color: SERIES_COLORS[0], type: 'line', points: s1.points },
@@ -206,7 +443,8 @@ function tryDeterministicGraphSpec(question: string): GraphVisualArtifact | null
   }
 
   if (/\b(sine\s+wave|graph\s+of\s+sin)\b/i.test(lower) && !/=/.test(q)) {
-    const sampled = sampleMathFunction('sin(x)', -2 * Math.PI, 2 * Math.PI, 200);
+    const [xMin, xMax] = explicitDomain || [roundClean(-2 * Math.PI, 2), roundClean(2 * Math.PI, 2)];
+    const sampled = sampleMathFunction('sin(x)', xMin, xMax, 201);
     return {
       id: generateId(),
       kind: 'graph',
@@ -215,7 +453,7 @@ function tryDeterministicGraphSpec(question: string): GraphVisualArtifact | null
       subtitle: 'Period 2π, Amplitude 1',
       xLabel: 'x (radians)',
       yLabel: 'y = sin(x)',
-      xDomain: [roundClean(-2 * Math.PI, 2), roundClean(2 * Math.PI, 2)],
+      xDomain: [xMin, xMax],
       yDomain: [-1.25, 1.25],
       series: [
         { name: 'y = sin(x)', expression: 'sin(x)', color: SERIES_COLORS[0], type: 'line', points: sampled.points },
@@ -225,7 +463,8 @@ function tryDeterministicGraphSpec(question: string): GraphVisualArtifact | null
   }
 
   if (/\b(cosine\s+wave|graph\s+of\s+cos)\b/i.test(lower) && !/=/.test(q)) {
-    const sampled = sampleMathFunction('cos(x)', -2 * Math.PI, 2 * Math.PI, 200);
+    const [xMin, xMax] = explicitDomain || [roundClean(-2 * Math.PI, 2), roundClean(2 * Math.PI, 2)];
+    const sampled = sampleMathFunction('cos(x)', xMin, xMax, 201);
     return {
       id: generateId(),
       kind: 'graph',
@@ -234,7 +473,7 @@ function tryDeterministicGraphSpec(question: string): GraphVisualArtifact | null
       subtitle: 'Period 2π, Amplitude 1',
       xLabel: 'x (radians)',
       yLabel: 'y = cos(x)',
-      xDomain: [roundClean(-2 * Math.PI, 2), roundClean(2 * Math.PI, 2)],
+      xDomain: [xMin, xMax],
       yDomain: [-1.25, 1.25],
       series: [
         { name: 'y = cos(x)', expression: 'cos(x)', color: SERIES_COLORS[0], type: 'line', points: sampled.points },
@@ -243,37 +482,85 @@ function tryDeterministicGraphSpec(question: string): GraphVisualArtifact | null
     };
   }
 
-  // Direct single equation: y = ... or f(x) = ...
-  const eqMatch = q.match(/(?:y|f\s*\(\s*x\s*\))\s*=\s*([0-9a-zA-Z_+\-*/^().\s²³⁴×÷−π√]+)/);
-  if (eqMatch && !/\b(and|,)\s*(?:y|g\s*\(\s*x\s*\))\s*=/i.test(q) && !/\b(data|table|bar|scatter|pdf|document|chapter)\b/i.test(lower)) {
-    const rawExpr = eqMatch[1].trim().replace(/[?.!,;]+$/, '');
-    const isTrig = /\b(sin|cos|tan)\b/i.test(rawExpr);
-    const isLog = /\b(log|ln|sqrt)\b/i.test(rawExpr);
-    const xMin = isLog ? 0.05 : isTrig ? roundClean(-2 * Math.PI, 2) : -10;
-    const xMax = isLog ? 12 : isTrig ? roundClean(2 * Math.PI, 2) : 10;
-    const sampled = sampleMathFunction(rawExpr, xMin, xMax, 200);
-    if (sampled.validCount >= 10) {
-      return {
-        id: generateId(),
-        kind: 'graph',
-        chartType: 'function',
-        title: `Graph of y = ${rawExpr}`,
-        subtitle: `Domain [${xMin}, ${xMax}]`,
-        xLabel: 'x',
-        yLabel: 'y',
-        xDomain: [xMin, xMax],
-        yDomain: [sampled.yMin, sampled.yMax],
-        series: [
-          {
-            name: `y = ${rawExpr}`,
-            expression: rawExpr,
-            color: SERIES_COLORS[0],
+  // Extract one or more explicit equations: y = ..., f(x) = ..., g(x) = ...
+  const eqRegex = /(?:y|f\s*\(\s*x\s*\)|g\s*\(\s*x\s*\)|h\s*\(\s*x\s*\))\s*=\s*([^\n;?!]+)/gi;
+  const extractedRhs: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = eqRegex.exec(q)) !== null) {
+    const cleaned = cleanRawEquationRhs(m[1]);
+    if (cleaned) extractedRhs.push(cleaned);
+  }
+
+  // Also support direct expression without "y =": e.g. "plot x² - 4" or "graph 2x + 3" or "draw sin(x)"
+  if (extractedRhs.length === 0) {
+    const bareMatch = q.match(
+      /\b(?:plot|graph|draw|sketch|visualize)\s+(?:the\s+(?:graph|curve|function|equation)\s+of\s+)?([0-9a-zA-Z(+\-−√][^;?!\n]+)/i
+    );
+    if (bareMatch) {
+      const cleaned = cleanRawEquationRhs(bareMatch[1]);
+      if (cleaned && /\bx\b|x[²³⁴^]|\d+x/i.test(cleaned)) {
+        extractedRhs.push(cleaned);
+      }
+    }
+  }
+
+  if (extractedRhs.length > 0) {
+    const uniqueExprs: Array<{ display: string; normalized: string }> = [];
+    const seen = new Set<string>();
+    for (const rawExpr of extractedRhs.slice(0, 4)) {
+      const normalized = normalizePlotExpression(rawExpr);
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        uniqueExprs.push({ display: rawExpr, normalized });
+      }
+    }
+
+    if (uniqueExprs.length > 0) {
+      const [xMin, xMax] = chooseSmartDomain(uniqueExprs[0].normalized, explicitDomain);
+      const isTrig = /\b(sin|cos|tan|sec|csc|cot)\b/i.test(uniqueExprs[0].normalized);
+      const builtSeries: GraphSeries[] = [];
+      let globalYMin = Infinity;
+      let globalYMax = -Infinity;
+      const allKeyPoints: Array<{ label: string; x: number; y: number }> = [];
+
+      for (let i = 0; i < uniqueExprs.length; i++) {
+        const item = uniqueExprs[i];
+        const sampled = sampleMathFunction(item.normalized, xMin, xMax, 201);
+        if (sampled.validCount >= 10) {
+          builtSeries.push({
+            name: `y = ${item.display}`,
+            expression: item.normalized,
+            color: SERIES_COLORS[i % SERIES_COLORS.length],
             type: 'line',
             points: sampled.points,
-          },
-        ],
-        keyPoints: sampled.keyPoints,
-      };
+          });
+          if (sampled.yMin < globalYMin) globalYMin = sampled.yMin;
+          if (sampled.yMax > globalYMax) globalYMax = sampled.yMax;
+          if (i === 0) allKeyPoints.push(...sampled.keyPoints);
+        }
+      }
+
+      if (builtSeries.length > 0) {
+        return {
+          id: generateId(),
+          kind: 'graph',
+          chartType: 'function',
+          title:
+            builtSeries.length === 1
+              ? `Graph of ${builtSeries[0].name}`
+              : `Graph of ${builtSeries.map((s) => s.name).join(' and ')}`,
+          subtitle: `Domain x ∈ [${xMin}, ${xMax}]`,
+          xLabel: isTrig ? 'x (radians)' : 'x',
+          yLabel: 'y',
+          xDomain: [xMin, xMax],
+          yDomain: [
+            Number.isFinite(globalYMin) ? roundClean(globalYMin, 2) : -10,
+            Number.isFinite(globalYMax) ? roundClean(globalYMax, 2) : 10,
+          ],
+          series: builtSeries,
+          keyPoints: allKeyPoints.slice(0, 6),
+        };
+      }
     }
   }
 
@@ -389,6 +676,7 @@ function tryDeterministicFromContext(
 }
 
 interface ExtractedGraphSpec {
+  unplottable?: boolean;
   chartType: 'function' | 'line' | 'bar' | 'scatter';
   title: string;
   subtitle?: string;
@@ -419,15 +707,21 @@ export async function generateGraphVisual(params: {
   const { question, pdfFinding, mathFinding, history = [] } = params;
 
   const hasPdfContext = Boolean(pdfFinding?.executed && pdfFinding.chunks.length > 0);
+  const explicitPdfAsk = /\b(pdf|document|uploaded|chapter|page\s+\d+|from\s+the\s+file)\b/i.test(question);
   const hasHistoryContext = history.length > 0 && /\b(this|that|above|previous|the\s+equation|the\s+function|the\s+data)\b/i.test(question);
 
-  // Use instant deterministic extraction when no PDF/history/data-table ambiguity is present
-  if (!hasPdfContext && !hasHistoryContext) {
+  // ALWAYS prioritize an explicit equation written directly in the user's question (e.g. "Plot y = x² - 4")
+  // even when unrelated PDFs happen to be selected in the workspace!
+  if (!explicitPdfAsk && !hasHistoryContext) {
     const fast = tryDeterministicGraphSpec(question);
     if (fast) {
+      const kpSummary =
+        fast.keyPoints && fast.keyPoints.length > 0
+          ? ` Key points: ${fast.keyPoints.map((k) => k.label).join(', ')}.`
+          : '';
       return {
         artifact: fast,
-        explanationHint: `Mathematically plotted ${fast.series.map((s) => s.name).join(', ')} using deterministic mathjs evaluation over x ∈ [${fast.xDomain?.[0]}, ${fast.xDomain?.[1]}].`,
+        explanationHint: `Mathematically plotted ${fast.series.map((s) => s.name).join(', ')} using deterministic mathjs evaluation over x ∈ [${fast.xDomain?.[0]}, ${fast.xDomain?.[1]}].${kpSummary}`,
       };
     }
   }
@@ -500,7 +794,8 @@ Rules:
 2. If plotting explicit coordinate pairs or tabular data provided by the user or PDF:
    - Set chartType = "line", "bar", or "scatter" depending on the data.
    - Populate "dataSeries" with the exact user/PDF data points (never fabricate data).
-3. Always provide clear title, xLabel, yLabel, and a concise 1-sentence explanationNote.`,
+3. Always provide clear title, xLabel, yLabel, and a concise 1-sentence explanationNote.
+4. CRITICAL: If the user's request (and any PDF/conversation context) does NOT contain any valid mathematical equation, function, named mathematical curve (like parabola, sine wave, sigmoid, Gaussian, normal distribution), or real coordinate/numerical data to plot (for example, nonsense words, unrelated objects, or missing data), set unplottable = true, leave functions = [] and dataSeries = [], and briefly explain in explanationNote what mathematical equation or dataset is needed. NEVER invent a placeholder equation or fake dataset.`,
       {
         temperature: 0.1,
         maxOutputTokens: 1200,
@@ -508,6 +803,7 @@ Rules:
         responseSchema: {
           type: Type.OBJECT,
           properties: {
+            unplottable: { type: Type.BOOLEAN },
             chartType: { type: Type.STRING, enum: ['function', 'line', 'bar', 'scatter'] },
             title: { type: Type.STRING },
             subtitle: { type: Type.STRING },
@@ -555,6 +851,16 @@ Rules:
     );
 
     const spec = JSON.parse((response.text ?? '{}').trim()) as ExtractedGraphSpec;
+
+    if (spec.unplottable) {
+      return {
+        artifact: null,
+        explanationHint: '',
+        errorMessage:
+          spec.explanationNote ||
+          'Could not extract a valid plottable mathematical function or coordinate dataset from the request.',
+      };
+    }
 
     if (spec.chartType === 'function' && Array.isArray(spec.functions) && spec.functions.length > 0) {
       const xMin = typeof spec.xMin === 'number' && Number.isFinite(spec.xMin) ? spec.xMin : -10;
@@ -673,10 +979,15 @@ Rules:
         explanationHint: `Plotted ${fallback.title} deterministically.`,
       };
     }
+    const rawMsg = err instanceof Error ? err.message : '';
+    const isJsonOrParseErr = /json|unexpected token|position \d+|unterminated/i.test(rawMsg);
     return {
       artifact: null,
       explanationHint: '',
-      errorMessage: err instanceof Error ? err.message : 'Graph generation failed.',
+      errorMessage:
+        !rawMsg || isJsonOrParseErr
+          ? 'Could not extract a valid plottable mathematical function or coordinate dataset from the request. Please provide an equation (such as y = x² - 4, y = 2x + 3, or y = sin(x)) or coordinate data.'
+          : rawMsg,
     };
   }
 }

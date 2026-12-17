@@ -17,6 +17,7 @@ import {
   fetchChats,
   fetchDocuments,
   fetchHealth,
+  generateImage,
   generateStudyContent,
   regenerateAnswer,
   sendChatQuestion,
@@ -32,8 +33,10 @@ import {
   ChatSummary,
   DocumentItem,
   HealthStatus,
+  ImageErrorVisualArtifact,
   ImageUploadInput,
   PdfViewerTarget,
+  VisualArtifact,
 } from './types';
 
 const SETTINGS_KEY = 'pdf_qa_settings_v1';
@@ -438,6 +441,73 @@ export default function App() {
     await handleSendMessage(req.question, req.overrideMode, req.images);
   };
 
+  const handleRetryImage = async (messageId: string, prompt: string, artifactId: string) => {
+    try {
+      const result = await generateImage({
+        prompt,
+        messageId,
+        documentIds: selectedDocumentIds,
+      });
+
+      if (result.visuals && result.visuals.length > 0) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== messageId) return m;
+            const remaining = (m.visuals || []).filter(
+              (v) => v.id !== artifactId && v.kind !== 'image_error'
+            );
+            const newAttachments = result.images.map((img) => ({
+              name: `Generated: ${img.prompt.slice(0, 60)}`,
+              mimeType: img.mimeType,
+              url: img.url,
+            }));
+            return {
+              ...m,
+              visuals: [...remaining, ...result.visuals],
+              attachments: [...(m.attachments || []), ...newAttachments],
+              content: result.explanationHint || m.content,
+            };
+          })
+        );
+      }
+    } catch (err) {
+      const fallbackMsg =
+        err instanceof Error ? err.message : 'Image generation is currently unavailable. Please try again.';
+      const errVisuals =
+        err instanceof ApiError && Array.isArray(err.details?.visuals)
+          ? (err.details.visuals as VisualArtifact[])
+          : [];
+      const updatedErrArtifact = errVisuals.find(
+        (v): v is ImageErrorVisualArtifact => v.kind === 'image_error'
+      );
+
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId || !m.visuals) return m;
+          return {
+            ...m,
+            visuals: m.visuals.map((v) => {
+              if (v.id !== artifactId || v.kind !== 'image_error') return v;
+              if (updatedErrArtifact) {
+                return {
+                  ...updatedErrArtifact,
+                  id: v.id,
+                  hasAlternativeVisual: v.hasAlternativeVisual ?? updatedErrArtifact.hasAlternativeVisual,
+                  alternativeFormat: v.alternativeFormat ?? updatedErrArtifact.alternativeFormat,
+                };
+              }
+              return {
+                ...v,
+                statusCode: err instanceof ApiError && err.status ? err.status : v.statusCode,
+                errorMessage: fallbackMsg,
+              };
+            }),
+          };
+        })
+      );
+    }
+  };
+
   const handleExplainSimpler = async (previousUserQuestion: string) => {
     await handleSendMessage(
       `Explain the answer to "${previousUserQuestion}" in simple, beginner-friendly words with an intuitive example.`,
@@ -687,6 +757,7 @@ export default function App() {
           onExplainPointWise={handleExplainPointWise}
           onExplainStepByStep={handleExplainStepByStep}
           onOpenPdfPage={setPdfViewerTarget}
+          onRetryImage={handleRetryImage}
         />
       </div>
 

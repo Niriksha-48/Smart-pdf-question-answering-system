@@ -143,19 +143,24 @@ export interface CodingFinding {
 
 export interface ExternalSource {
   title: string;
+  publisher?: string;
   url: string;
   domain: string;
   snippet?: string;
-  sourceType: 'academic' | 'documentation' | 'educational' | 'web';
+  publishedDate?: string;
+  sourceType: 'academic' | 'documentation' | 'educational' | 'news' | 'web';
 }
 
 export interface InternetResearchFinding {
   executed: boolean;
   available: boolean;
-  provider: 'tavily' | 'google_search' | 'none';
+  provider: 'tavily' | 'google_search' | 'live_web' | 'none';
   searchQueries: string[];
   researchSummary: string;
   sources: ExternalSource[];
+  corroborationStatus?: 'multi_source' | 'single_source' | 'wikipedia_only' | 'unavailable';
+  nonWikipediaSourceCount?: number;
+  distinctPublisherCount?: number;
   unavailableReason?: string;
 }
 
@@ -221,10 +226,35 @@ export interface GeneratedImageVisualArtifact {
   model: string;
 }
 
+export interface ImageErrorVisualArtifact {
+  id: string;
+  kind: 'image_error';
+  title: string;
+  prompt: string;
+  model: string;
+  statusCode: number;
+  errorCode: 'QUOTA_EXCEEDED' | 'RATE_LIMITED' | 'KEY_MISSING' | 'KEY_INVALID' | 'MODEL_ERROR';
+  errorMessage: string;
+  requiresPaidKey?: boolean;
+  retryAfterSeconds?: number;
+  hasAlternativeVisual?: boolean;
+  alternativeFormat?: 'svg' | 'mermaid';
+}
+
+export interface GraphErrorVisualArtifact {
+  id: string;
+  kind: 'graph_error';
+  title: string;
+  equation?: string;
+  errorMessage: string;
+}
+
 export type VisualArtifact =
   | GraphVisualArtifact
   | DiagramVisualArtifact
-  | GeneratedImageVisualArtifact;
+  | GeneratedImageVisualArtifact
+  | ImageErrorVisualArtifact
+  | GraphErrorVisualArtifact;
 
 export interface ImageGenerationFinding {
   executed: boolean;
@@ -234,7 +264,12 @@ export interface ImageGenerationFinding {
   visuals: VisualArtifact[];
   explanationHint?: string;
   errorMessage?: string;
+  errorCode?: 'QUOTA_EXCEEDED' | 'RATE_LIMITED' | 'KEY_MISSING' | 'KEY_INVALID' | 'MODEL_ERROR';
+  statusCode?: number;
   requiresPaidKey?: boolean;
+  retryAfterSeconds?: number;
+  hasAlternativeVisual?: boolean;
+  alternativeFormat?: 'svg' | 'mermaid';
   summaryNote: string;
 }
 

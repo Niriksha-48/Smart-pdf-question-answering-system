@@ -43,10 +43,12 @@ export interface ImageUploadInput {
 
 export interface ExternalSource {
   title: string;
+  publisher?: string;
   url: string;
   domain: string;
   snippet?: string;
-  sourceType: 'academic' | 'documentation' | 'educational' | 'web';
+  publishedDate?: string;
+  sourceType: 'academic' | 'documentation' | 'educational' | 'news' | 'web';
 }
 
 export interface VerificationSummary {
@@ -142,10 +144,35 @@ export interface GeneratedImageVisualArtifact {
   model: string;
 }
 
+export interface ImageErrorVisualArtifact {
+  id: string;
+  kind: 'image_error';
+  title: string;
+  prompt: string;
+  model: string;
+  statusCode: number;
+  errorCode: 'QUOTA_EXCEEDED' | 'RATE_LIMITED' | 'KEY_MISSING' | 'KEY_INVALID' | 'MODEL_ERROR';
+  errorMessage: string;
+  requiresPaidKey?: boolean;
+  retryAfterSeconds?: number;
+  hasAlternativeVisual?: boolean;
+  alternativeFormat?: 'svg' | 'mermaid';
+}
+
+export interface GraphErrorVisualArtifact {
+  id: string;
+  kind: 'graph_error';
+  title: string;
+  equation?: string;
+  errorMessage: string;
+}
+
 export type VisualArtifact =
   | GraphVisualArtifact
   | DiagramVisualArtifact
-  | GeneratedImageVisualArtifact;
+  | GeneratedImageVisualArtifact
+  | ImageErrorVisualArtifact
+  | GraphErrorVisualArtifact;
 
 export interface ChatMessage {
   id: string;

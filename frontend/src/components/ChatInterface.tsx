@@ -5,7 +5,6 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import {
   AlertCircle,
-  AlertTriangle,
   Calculator,
   Check,
   Code2,
@@ -24,14 +23,12 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
-  ShieldCheck,
   Sparkles,
   Wand2,
   X,
 } from 'lucide-react';
 import { apiUrl } from '../services/api';
 import { AgentStatusItem, AnswerMode, ChatMessage, DocumentItem, ImageUploadInput, PdfViewerTarget } from '../types';
-import { AgentActivityPanel } from './AgentActivityPanel';
 import { TechnicalDiagramCard } from './TechnicalDiagramCard';
 import { VisualArtifactRenderer } from './VisualArtifactRenderer';
 
@@ -58,6 +55,7 @@ interface ChatInterfaceProps {
   onExplainPointWise: (previousUserQuestion: string) => void;
   onExplainStepByStep: (previousUserQuestion: string) => void;
   onOpenPdfPage: (target: PdfViewerTarget) => void;
+  onRetryImage?: (messageId: string, prompt: string, artifactId: string) => Promise<void>;
 }
 
 const CAPABILITY_STARTERS = [
@@ -111,7 +109,17 @@ function isSafeHttpUrl(raw?: string): boolean {
   if (!raw) return false;
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (
+      host === 'news.google.com' ||
+      host.endsWith('.news.google.com') ||
+      host.includes('vertexaisearch.cloud.google.com') ||
+      (host.endsWith('bing.com') && parsed.pathname.toLowerCase().includes('/news/apiclick'))
+    ) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -131,6 +139,8 @@ function formatSourceTypeLabel(type: string): string {
       return 'Official Docs';
     case 'educational':
       return 'Educational';
+    case 'news':
+      return 'News';
     default:
       return 'Web Source';
   }
@@ -241,7 +251,6 @@ export function ChatInterface({
   onChangeMode,
   showSourcePassages,
   isSending,
-  liveAgents,
   busyAction,
   errorBanner,
   canRetryLast,
@@ -253,6 +262,7 @@ export function ChatInterface({
   onExplainPointWise,
   onExplainStepByStep,
   onOpenPdfPage,
+  onRetryImage,
 }: ChatInterfaceProps) {
   const [input, setInput] = useState('');
   const [pendingImages, setPendingImages] = useState<ImageUploadInput[]>([]);
@@ -264,7 +274,7 @@ export function ChatInterface({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isSending, busyAction, liveAgents]);
+  }, [messages, isSending, busyAction]);
 
   const appendImageFiles = async (files: FileList | File[]) => {
     setImageError(null);
@@ -555,9 +565,6 @@ export function ChatInterface({
                 }
 
                 const validExternalSources = (msg.externalSources || []).filter((s) => isSafeHttpUrl(s.url));
-                const hasCaveats =
-                  msg.verification &&
-                  (msg.verification.contradictions.length > 0 || msg.verification.unverifiedClaims.length > 0);
                 const visualImageUrls = new Set(
                   (msg.visuals || []).filter((v) => v.kind === 'image').map((v) => v.url)
                 );
@@ -566,14 +573,16 @@ export function ChatInterface({
                 return (
                   <div key={msg.id} className="flex justify-start">
                     <div className="w-full rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-                      {/* Multi-Agent Activity Trace */}
-                      {msg.agentTrace && msg.agentTrace.length > 0 && (
-                        <AgentActivityPanel agents={msg.agentTrace} live={false} />
-                      )}
-
                       {/* Visual Intelligence Artifacts (Interactive Math Graphs, Technical Diagrams, AI Images) */}
                       {msg.visuals && msg.visuals.length > 0 && (
-                        <VisualArtifactRenderer visuals={msg.visuals} />
+                        <VisualArtifactRenderer
+                          visuals={msg.visuals}
+                          onRetryImage={
+                            onRetryImage
+                              ? (prompt, artifactId) => onRetryImage(msg.id, prompt, artifactId)
+                              : undefined
+                          }
+                        />
                       )}
 
                       {/* Legacy Generated Images Gallery (backward compatibility for earlier saved messages) */}
@@ -654,30 +663,6 @@ export function ChatInterface({
                         </ReactMarkdown>
                       </div>
 
-                      {/* Verification & Uncertainty Notes */}
-                      {hasCaveats && msg.verification && (
-                        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                          <div className="flex items-center gap-1.5 font-display font-semibold">
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <span>Verification Notes</span>
-                          </div>
-                          {msg.verification.contradictions.length > 0 && (
-                            <ul className="mt-1.5 list-disc space-y-1 pl-4">
-                              {msg.verification.contradictions.map((c, i) => (
-                                <li key={i}>{c}</li>
-                              ))}
-                            </ul>
-                          )}
-                          {msg.verification.unverifiedClaims.length > 0 && (
-                            <ul className="mt-1.5 list-disc space-y-1 pl-4">
-                              {msg.verification.unverifiedClaims.map((u, i) => (
-                                <li key={i}>Unverified / uncertain: {u}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
-
                       {/* PDF Page References */}
                       {msg.sources && msg.sources.length > 0 && (
                         <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
@@ -727,25 +712,35 @@ export function ChatInterface({
                             <Globe className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                             <span>External Sources &amp; Citations</span>
                           </h4>
-                          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                             {validExternalSources.map((src, sIdx) => (
                               <a
                                 key={`${src.url}-${sIdx}`}
                                 href={src.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                title={src.url}
                                 className="group block rounded-lg border border-slate-200 bg-slate-50 p-3 text-left transition-colors hover:border-emerald-300 hover:bg-emerald-50/30 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-emerald-700"
                               >
                                 <div className="flex items-start justify-between gap-2">
-                                  <span className="line-clamp-1 text-xs font-medium text-slate-900 group-hover:text-emerald-700 dark:text-slate-100 dark:group-hover:text-emerald-300">
+                                  <span className="line-clamp-2 text-xs font-semibold leading-snug text-slate-900 group-hover:text-emerald-700 dark:text-slate-100 dark:group-hover:text-emerald-300">
                                     {src.title}
                                   </span>
-                                  <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400" />
+                                  <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400" />
                                 </div>
-                                <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                  <span className="truncate font-mono">{src.domain}</span>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                                    {src.publisher || src.domain}
+                                  </span>
                                   <span aria-hidden="true">·</span>
                                   <span className="shrink-0">{formatSourceTypeLabel(src.sourceType)}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="shrink-0 tabular-nums text-slate-600 dark:text-slate-300">
+                                    {src.publishedDate || 'Date not listed'}
+                                  </span>
+                                </div>
+                                <div className="mt-1 truncate font-mono text-[11px] text-emerald-700 underline-offset-2 group-hover:underline dark:text-emerald-400">
+                                  {src.url}
                                 </div>
                                 {showSourcePassages && src.snippet && (
                                   <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
@@ -762,15 +757,6 @@ export function ChatInterface({
                       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800/80">
                         <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums text-slate-400">
                           <span>{formatTime(msg.timestamp)}</span>
-                          {msg.verification && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
-                                <ShieldCheck className="h-3 w-3" />
-                                {msg.verification.confidence} confidence
-                              </span>
-                            </>
-                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1">
@@ -841,14 +827,8 @@ export function ChatInterface({
                 );
               })}
 
-              {/* Live Multi-Agent Orchestrator Status Panel */}
-              {isSending && !hasStreamingContent && liveAgents.length > 0 && (
-                <div className="flex justify-start">
-                  <AgentActivityPanel agents={liveAgents} live={true} />
-                </div>
-              )}
-
-              {(busyAction || (isSending && !hasStreamingContent && liveAgents.length === 0)) && (
+              {/* Unified Loading Indicator (multi-agent analysis runs internally) */}
+              {(busyAction || (isSending && !hasStreamingContent)) && (
                 <div className="flex justify-start">
                   <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 text-xs font-medium text-slate-600 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
                     <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
@@ -859,7 +839,7 @@ export function ChatInterface({
                         ? 'Generating study questions from your PDF...'
                         : busyAction === 'keypoints'
                         ? 'Extracting key points from your PDF...'
-                        : 'Routing request across AI specialists...'}
+                        : 'Thinking...'}
                     </span>
                   </div>
                 </div>
