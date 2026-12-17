@@ -327,7 +327,8 @@ PRINCIPLES:
   }
 5. Admit uncertainty honestly if essential information is missing, and ONLY include URLs that appear verbatim in Retrieved Real External Sources.
 6. The Agent Findings sections in the prompt are internal specialist notes NOT visible to the user—always include any needed code blocks, math steps, or explanations explicitly in your final response.
-7. ${styleRules.join(' ')}
+7. NEVER draw ASCII art, Unicode box-drawing diagrams (┌ ─ ┐ │ └ ┘ ├ ┤ ┬ ┴ ┼), or plain-text tree/arrow layouts (such as "A / \\ B C" or "[Box] --> [Box]" inside text blocks). Use clean prose or real Mermaid/SVG visual cards instead.
+8. ${styleRules.join(' ')}
 
 ${formatInstruction}`;
 
@@ -375,6 +376,24 @@ ${generatedVisualContext}`;
       .join('\n\n');
     const cleanedBody = text.replace(/\b(?:the\s+)?(?:function|code|solution|script|snippet)\s+above\b/gi, 'this implementation');
     return `${snippetsMd}\n\n${cleanedBody}`;
+  }
+
+  // Safety guard: if a visual artifact is already rendered above the reply, strip any accidental
+  // raw mermaid/svg code blocks or ASCII art diagrams from the companion prose
+  if (imageGenerationFinding?.executed && imageGenerationFinding.generated) {
+    const cleaned = text
+      .replace(/```(?:mermaid|svg|ascii|diagram)\n[\s\S]*?```/gi, '')
+      .replace(/```(?:text|txt|plain|)?\n([\s\S]*?)```/gi, (full, body: string) => {
+        const looksLikeAsciiDiagram =
+          /[┌─┐│└┘├┤┬┴┼═║╔╗╚╝]{2,}/.test(body) ||
+          (/\/\s+\\/.test(body) && body.split('\n').length >= 3) ||
+          /\+[-=]{2,}\+/.test(body) ||
+          /--{1,}>|<--{1,}|=={1,}>/i.test(body);
+        return looksLikeAsciiDiagram ? '' : full;
+      })
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (cleaned) return cleaned;
   }
 
   return text;

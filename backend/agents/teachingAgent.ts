@@ -69,7 +69,8 @@ ${priorAssistant ? `\nPREVIOUS ASSISTANT EXPLANATION TO BUILD UPON OR SIMPLIFY:\
 Instructions:
 - Translate heavy jargon into crystal-clear everyday language without losing technical accuracy.
 - Include 1–2 concrete, intuitive real-world analogies when helpful.
-- Extract 3–5 concise key takeaways (or exam-ready revision points if style is exam_prep).`,
+- Extract 3–5 concise key takeaways (or exam-ready revision points if style is exam_prep).
+- NEVER draw ASCII art, Unicode box-drawing diagrams, or plain-text node/arrow trees.`,
       {
         responseMimeType: 'application/json',
         responseSchema: {

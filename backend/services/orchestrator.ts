@@ -33,17 +33,24 @@ const VISUAL_INSPECTION_REGEX =
 const VISUAL_INTENT_REGEX =
   /\b(diagram|figure|fig\.?|chart|graph|plot|flowchart|architecture|schematic|image|images|illustration|drawing|visual|map|circuit|labels?|axes|axis|curve|topology|workflow|screenshot|photo|picture|attached\s+image)\b/i;
 
+// Graph-theory, tree, traversal & data-structure graphs (MUST render as Mermaid/SVG node-edge diagrams, NOT Cartesian plots!)
+const GRAPH_THEORY_DIAGRAM_REGEX =
+  /\b(?:bfs|dfs|breadth[- ]first|depth[- ]first|graph\s+traversal|tree\s+traversal|directed\s+graph|undirected\s+graph|weighted\s+graph|bipartite\s+graph|acyclic\s+graph|\bdag\b|spanning\s+tree|dijkstra|bellman[- ]ford|shortest\s+path|topological\s+sort|adjacency\s+(?:graph|list|matrix)|state\s+machine|finite\s+automata|call\s+graph|dependency\s+graph|knowledge\s+graph)\b/i;
+
 const GRAPH_GENERATION_REGEX =
-  /\b(?:(?:draw|plot|graph|sketch|show|generate|create|visualize|render|make)\s+(?:me\s+)?(?:the\s+|a\s+|an\s+)?(?:(?:mathematical|function|coordinate|line|bar|scatter|2d)\s+)?(?:graph|plot|chart|curve|wave|parabola|hyperbola|histogram)\b|\bplot\s+(?:this|the|my|y\s*=|f\s*\(\s*x\s*\)\s*=|sin|cos|tan|log|ln|e\^|x\^|equation|function|formula|data)\b|\b(?:sine\s+wave|cosine\s+wave|tangent\s+curve|graph\s+of\s+(?:y\s*=|f\s*\(|sin|cos|tan|x))\b|\bgenerate\s+a\s+(?:graph|chart|plot)\s+(?:using|from|for|with)\s+(?:this|the|my)\s+data\b)/i;
+  /\b(?:(?:draw|plot|graph|sketch|show|give|generate|create|visualize|render|make|build)\s+(?:me\s+)?(?:the\s+|a\s+|an\s+)?(?:(?:mathematical|function|coordinate|line|bar|scatter|2d|cartesian|data)\s+)?(?:graph|plot|chart|curve|wave|parabola|hyperbola|histogram)\b|\bplot\s+(?:this|the|my|y\s*=|f\s*\(\s*x\s*\)\s*=|sin|cos|tan|log|ln|e\^|x\^|equation|function|formula|data)\b|\b(?:sine\s+wave|cosine\s+wave|tangent\s+curve|graph\s+of\s+(?:y\s*=|f\s*\(|sin|cos|tan|log|ln|e\^|x\^|\d*x))\b|\b(?:generate|create|make|draw|give|show)\s+(?:me\s+)?a\s+(?:graph|chart|plot)\s+(?:using|from|for|with)\s+(?:this|the|my)\s+data\b)/i;
 
 const TECHNICAL_DIAGRAM_REGEX =
-  /\b(?:flowchart|flow\s+chart|binary\s+tree|bst\b|avl\s+tree|linked\s+list|data\s+structure\s+diagram|network\s+architecture|network\s+topology|uml\s+(?:diagram|class|sequence|state)|class\s+diagram|sequence\s+diagram|state\s+diagram|system\s+architecture|er\s+diagram|entity[- ]relationship\s+diagram|ai\s+agent\s+workflow|agent\s+workflow|multi[- ]agent\s+workflow|block\s+diagram|circuit\s+diagram|logic\s+gate\s+diagram|architecture\s+diagram|structure\s+of\s+a\s+computer|computer\s+architecture|von\s+neumann\s+(?:architecture|diagram))\b/i;
+  /\b(?:flowchart|flow\s+chart|binary\s+tree|bst\b|avl\s+tree|red[- ]black\s+tree|heap\s+tree|trie\b|b-tree|linked\s+list|data\s+structure\s+(?:diagram|visual|graph)|network\s+(?:architecture|topology|diagram)|osi\s+model|tcp\/ip|tcp\s+handshake|dns\s+(?:resolution|flow|diagram)|http\s+(?:lifecycle|flow|diagram)|uml\s+(?:diagram|class|sequence|state|activity|use\s+case)|class\s+diagram|sequence\s+diagram|state\s+diagram|activity\s+diagram|system\s+architecture|microservices\s+(?:architecture|diagram)|cloud\s+architecture|er\s+diagram|entity[- ]relationship\s+(?:diagram|model)|database\s+schema\s+diagram|\berd\b|ai\s+agent\s+workflow|agent\s+workflow|multi[- ]agent\s+(?:workflow|architecture)|rag\s+(?:pipeline|architecture)|block\s+diagram|circuit\s+diagram|logic\s+gate\s+diagram|architecture\s+diagram|structure\s+of\s+a\s+computer|computer\s+architecture|von\s+neumann\s+(?:architecture|diagram)|neural\s+network\s+(?:diagram|architecture)|transformer\s+architecture|pipeline\s+diagram|workflow\s+diagram)\b/i;
 
 const VISUAL_EXPLANATION_DIAGRAM_REGEX =
-  /\b(?:(?:show|draw|create|generate|make|convert|turn|build)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,4}(?:diagram|flowchart|flow\s+chart|schematic|visual\s+explanation|concept\s+map|mind\s+map|architecture)\b|\bconvert\s+(?:this|the|my)?\s*(?:pdf|chapter|section|text|explanation|notes)?\s*(?:explanation\s+)?into\s+(?:a\s+|an\s+)?(?:flowchart|diagram|chart|visual)\b|\b(?:human\s+heart|water\s+cycle|plant\s+cell|animal\s+cell|photosynthesis|neuron|digestive\s+system|respiratory\s+system)\s+diagram\b|\bexplain\s+[\w\s]{2,40}\s+visually\b)/i;
+  /\b(?:(?:show|draw|create|generate|make|give|convert|turn|build|design|illustrate|visualize|render)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:[\w-]+\s+){0,5}(?:diagram|flowchart|flow\s+chart|schematic|visual\s+explanation|visual\s+representation|concept\s+map|mind\s+map|architecture|tree\s+diagram|graph\s+diagram|visual)\b|\b(?:diagram|flowchart|flow\s+chart|schematic|visual)\s+(?:of|for|showing|illustrating|comparing)\s+[\w\s-]{2,50}|\bconvert\s+(?:this|the|my)?\s*(?:pdf|chapter|section|text|explanation|notes)?\s*(?:explanation\s+)?into\s+(?:a\s+|an\s+)?(?:flowchart|diagram|chart|visual)\b|\b(?:human\s+heart|water\s+cycle|plant\s+cell|animal\s+cell|photosynthesis|neuron|digestive\s+system|respiratory\s+system|carbon\s+cycle|nitrogen\s+cycle|mitosis|meiosis|cpu|operating\s+system)\s+diagram\b|\bexplain\s+[\w\s-]{2,50}\s+(?:visually|with\s+a\s+diagram|using\s+a\s+diagram|with\s+a\s+flowchart)\b)/i;
 
 const IMAGE_GENERATION_REGEX =
-  /\b(?:generate|create|draw|make|design|render|produce|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:[\w-]+\s+){0,4}(?:image|picture|illustration|artwork|poster|logo|icon|portrait|wallpaper|graphic|photo|rendering|scene)\b/i;
+  /\b(?:generate|create|draw|make|give|show|design|render|produce|paint|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:[\w-]+\s+){0,4}(?:image|picture|illustration|artwork|poster|logo|icon|portrait|wallpaper|graphic|photo|photograph|rendering|scene)\b/i;
+
+const EXPLICIT_VISUAL_REQUEST_VERB =
+  /\b(show|draw|create|generate|make|give|build|convert|diagram|flowchart|plot|visualize|design|illustrate|render|graph|tree|visual)\b/i;
 
 export function detectVisualGenerationIntent(
   question: string,
@@ -55,37 +62,93 @@ export function detectVisualGenerationIntent(
   // If the user is asking to explain/analyze an already uploaded diagram/image (not create a new one), route to Vision Agent
   if (
     VISUAL_INSPECTION_REGEX.test(q) &&
-    !/\b(generate|create|draw|plot|convert|make|render|build)\b/i.test(q)
+    !/\b(generate|create|draw|plot|convert|make|render|build|give\s+me)\b/i.test(q)
   ) {
     return undefined;
   }
 
-  // 1. Mathematical Graphs & Data Charts (highest priority so equations never go to raster image gen)
-  if (GRAPH_GENERATION_REGEX.test(q)) {
+  // 0. Graph-theory / traversal / data-structure graphs (e.g. "give me graph of bfs and dfs", "directed graph")
+  // MUST route to technical_diagram (Mermaid/SVG) before Cartesian math graph detection!
+  if (
+    GRAPH_THEORY_DIAGRAM_REGEX.test(q) &&
+    EXPLICIT_VISUAL_REQUEST_VERB.test(q)
+  ) {
+    return 'technical_diagram';
+  }
+
+  // 1. Mathematical Graphs & Data Charts (equations, functions, waves, tabular/coordinate data)
+  if (
+    GRAPH_GENERATION_REGEX.test(q) &&
+    !GRAPH_THEORY_DIAGRAM_REGEX.test(q) &&
+    !/\b(node|edge|vertex|vertices|tree|bfs|dfs|network|architecture|workflow|uml|er\s+diagram|flowchart|heart|water\s+cycle)\b/i.test(q)
+  ) {
     return 'graph';
   }
 
   // 2. Explicit Structured Technical Diagrams (Mermaid / Circuit SVG)
   if (
     TECHNICAL_DIAGRAM_REGEX.test(q) &&
-    (/\b(show|draw|create|generate|make|build|convert|diagram|flowchart|plot|visualize|give|design|illustrate)\b/i.test(q) ||
-      /\b(flowchart|diagram|tree|architecture|workflow|schematic)\b/i.test(q)) &&
+    (EXPLICIT_VISUAL_REQUEST_VERB.test(q) ||
+      /\b(flowchart|diagram|tree|architecture|workflow|schematic|erd)\b/i.test(q)) &&
     !/\b(?:generate|create|render|paint)\s+(?:an?\s+)?(?:realistic\s+|3d\s+|photorealistic\s+)?(?:image|photo|artwork|illustration)\b/i.test(q)
   ) {
     return 'technical_diagram';
   }
 
   // 3. Actual Raster Image Generation (illustrations, scenes, solar system image, artwork, logos)
-  if (IMAGE_GENERATION_REGEX.test(q) && !/\b(flowchart|uml|er\s+diagram|binary\s+tree|circuit\s+diagram)\b/i.test(q)) {
+  if (IMAGE_GENERATION_REGEX.test(q) && !/\b(flowchart|uml|er\s+diagram|binary\s+tree|circuit\s+diagram|architecture\s+diagram)\b/i.test(q)) {
     return 'image';
   }
 
-  // 4. Visual Explanations / Educational Diagrams (human heart diagram, water cycle diagram, PDF-to-flowchart, chapter diagram)
+  // 4. Visual Explanations / Educational Diagrams (human heart diagram, water cycle diagram, PDF-to-flowchart, "diagram of X")
   if (VISUAL_EXPLANATION_DIAGRAM_REGEX.test(q)) {
     return 'visual_explanation';
   }
 
   return undefined;
+}
+
+/**
+ * Detects whether a text response accidentally contains an ASCII-art or box-drawing diagram.
+ */
+function containsAsciiArtDiagram(markdown: string): boolean {
+  // Unicode box-drawing characters (┌ ─ ┐ │ └ ┘ ├ ┤ ┬ ┴ ┼ ═ ║ ╔ ╗ ╚ ╝)
+  if (/[┌─┐│└┘├┤┬┴┼═║╔╗╚╝]{3,}/.test(markdown)) {
+    return true;
+  }
+  // Inspect fenced plain/text/ascii/untagged code blocks for ASCII tree or box-arrow art
+  const blockRegex = /```([a-z0-9_-]*)\n([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRegex.exec(markdown)) !== null) {
+    const lang = (match[1] || '').toLowerCase();
+    const body = match[2] || '';
+    if (lang && !['text', 'txt', 'plain', 'plaintext', 'ascii', 'diagram'].includes(lang)) {
+      continue;
+    }
+    const hasTreeSlash = /\/\s+\\/.test(body) && body.split('\n').length >= 3;
+    const hasAsciiBox = /\+[-=]{2,}\+/.test(body) || /\|[^|\n]{2,}\|/.test(body);
+    const hasAsciiArrows = /--{1,}>|<--{1,}|=={1,}>|\|\s*\n\s*v\b/i.test(body);
+    if (hasTreeSlash || hasAsciiBox || hasAsciiArrows) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripAsciiDiagramBlocks(markdown: string): string {
+  const cleaned = markdown.replace(/```([a-z0-9_-]*)\n([\s\S]*?)```/gi, (full, langRaw: string, body: string) => {
+    const lang = (langRaw || '').toLowerCase();
+    if (lang && !['text', 'txt', 'plain', 'plaintext', 'ascii', 'diagram'].includes(lang)) {
+      return full;
+    }
+    const isAscii =
+      /[┌─┐│└┘├┤┬┴┼═║╔╗╚╝]{2,}/.test(body) ||
+      (/\/\s+\\/.test(body) && body.split('\n').length >= 3) ||
+      /\+[-=]{2,}\+/.test(body) ||
+      /--{1,}>|<--{1,}|=={1,}>|\|\s*\n\s*v\b/i.test(body);
+    return isAscii ? '' : full;
+  });
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 const MATH_INTENT_REGEX =
@@ -900,6 +963,38 @@ export async function orchestrateResearchAnswer(input: OrchestratorInput): Promi
       'skipped',
       shouldRunVisualGeneration ? 'Visual verified deterministically' : 'Not needed for direct general question'
     );
+  }
+
+  // Final Anti-ASCII-Diagram Guard:
+  // If no visual artifact was generated yet, but the LLM still produced an ASCII/box-drawing diagram,
+  // automatically upgrade it to a real rendered Mermaid/SVG visual artifact and strip the ASCII block!
+  if (
+    (!imageGenerationFinding || !imageGenerationFinding.generated) &&
+    containsAsciiArtDiagram(verifiedAnswer)
+  ) {
+    const tRescue = Date.now();
+    setAgentStatus('image_generation', 'running', 'Upgrading diagram into real vector graphic...');
+    try {
+      const rescued = await runImageGenerationAgent({
+        question,
+        uploadsDir,
+        visualType: 'technical_diagram',
+        pdfFinding,
+        mathFinding,
+        history,
+      });
+      if (rescued.generated && rescued.visuals.length > 0) {
+        imageGenerationFinding = rescued;
+        verifiedAnswer = stripAsciiDiagramBlocks(verifiedAnswer) || rescued.explanationHint || verifiedAnswer;
+        setAgentStatus('image_generation', 'completed', rescued.summaryNote, Date.now() - tRescue);
+      } else {
+        setAgentStatus('image_generation', 'skipped', 'No visual artifact attached', Date.now() - tRescue);
+      }
+    } catch {
+      setAgentStatus('image_generation', 'skipped', 'No visual artifact attached', Date.now() - tRescue);
+    }
+  } else if (imageGenerationFinding?.generated && containsAsciiArtDiagram(verifiedAnswer)) {
+    verifiedAnswer = stripAsciiDiagramBlocks(verifiedAnswer);
   }
 
   const finalPdfSources =

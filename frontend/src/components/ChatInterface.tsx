@@ -32,6 +32,7 @@ import {
 import { apiUrl } from '../services/api';
 import { AgentStatusItem, AnswerMode, ChatMessage, DocumentItem, ImageUploadInput, PdfViewerTarget } from '../types';
 import { AgentActivityPanel } from './AgentActivityPanel';
+import { TechnicalDiagramCard } from './TechnicalDiagramCard';
 import { VisualArtifactRenderer } from './VisualArtifactRenderer';
 
 interface ChatInterfaceProps {
@@ -614,9 +615,37 @@ export function ChatInterface({
                               ) {
                                 const cls = (children as { props: { className: string } }).props.className;
                                 const m = cls.match(/language-([a-z0-9_+-]+)/i);
-                                if (m) lang = m[1];
+                                if (m) lang = m[1].toLowerCase();
                               }
                               const rawCode = extractRawCodeText(children).replace(/\n$/, '');
+                              if (lang === 'mermaid' && rawCode.trim().length >= 10) {
+                                return (
+                                  <TechnicalDiagramCard
+                                    artifact={{
+                                      id: `inline-mmd-${msg.id}-${rawCode.length}`,
+                                      kind: 'diagram',
+                                      diagramFormat: 'mermaid',
+                                      diagramCategory: 'flowchart',
+                                      title: 'Visual Diagram',
+                                      code: rawCode.trim(),
+                                    }}
+                                  />
+                                );
+                              }
+                              if (lang === 'svg' && /<svg[\s>]/i.test(rawCode) && /<\/svg>/i.test(rawCode)) {
+                                return (
+                                  <TechnicalDiagramCard
+                                    artifact={{
+                                      id: `inline-svg-${msg.id}-${rawCode.length}`,
+                                      kind: 'diagram',
+                                      diagramFormat: 'svg',
+                                      diagramCategory: 'educational',
+                                      title: 'Vector Diagram',
+                                      code: rawCode.trim(),
+                                    }}
+                                  />
+                                );
+                              }
                               return <CodeBlock language={lang} code={rawCode} />;
                             },
                           }}

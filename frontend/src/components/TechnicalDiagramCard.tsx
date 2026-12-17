@@ -9,10 +9,162 @@ interface TechnicalDiagramCardProps {
   onExpand?: () => void;
 }
 
+let mermaidInitialized = false;
+
+function ensureMermaidInitialized() {
+  if (mermaidInitialized) return;
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: 'base',
+    fontFamily: 'Plus Jakarta Sans, system-ui, -apple-system, sans-serif',
+    themeVariables: {
+      primaryColor: '#eef2ff',
+      primaryTextColor: '#0f172a',
+      primaryBorderColor: '#4f46e5',
+      secondaryColor: '#f0f9ff',
+      secondaryTextColor: '#0c4a6e',
+      secondaryBorderColor: '#0284c7',
+      tertiaryColor: '#ecfdf5',
+      tertiaryTextColor: '#064e3b',
+      tertiaryBorderColor: '#059669',
+      lineColor: '#475569',
+      textColor: '#0f172a',
+      mainBkg: '#ffffff',
+      clusterBkg: '#f8fafc',
+      clusterBorder: '#cbd5e1',
+      edgeLabelBackground: '#ffffff',
+      fontSize: '14px',
+    },
+    flowchart: {
+      useMaxWidth: true,
+      curve: 'basis',
+      nodeSpacing: 44,
+      rankSpacing: 52,
+      padding: 14,
+    },
+    sequence: {
+      useMaxWidth: true,
+      actorMargin: 48,
+      messageMargin: 36,
+    },
+    er: {
+      useMaxWidth: true,
+    },
+  });
+  mermaidInitialized = true;
+}
+
 function formatCategoryLabel(category: string): string {
   return category
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Client-side Mermaid syntax repair fallback in case an edge-case label or subgraph trips Mermaid's parser.
+ */
+function repairMermaidCode(raw: string): string {
+  let code = raw
+    .replace(/```(?:mermaid)?\s*([\s\S]*?)```/gi, '$1')
+    .replace(/\r\n/g, '\n')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/<br\s*\/?>/gi, ' - ')
+    .trim();
+
+  // Expand collapsed single-line Mermaid code into valid multi-line statements
+  code = code
+    .replace(/^((?:flowchart|graph)\s+(?:TD|TB|BT|RL|LR))\s+(?=\S)/i, '$1\n')
+    .replace(/^(sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|mindmap|timeline|gitGraph)\s+(?=\S)/i, '$1\n')
+    .replace(/;\s*(?=\S)/g, ';\n')
+    .replace(/\s+(subgraph\s+[A-Za-z0-9_]+(?:\s*\["[^"]*"\])?)/gi, '\n$1')
+    .replace(/(subgraph\s+[A-Za-z0-9_]+\s*\["[^"]*"\])\s+(?=\S)/gi, '$1\n  ')
+    .replace(/\s+\bend\b(?=\s+(?:subgraph|classDef|class|style|linkStyle|[A-Za-z0-9_]+|$))/gi, '\nend\n')
+    .replace(/\s+(classDef|class|style|linkStyle)\s+/gi, '\n$1 ');
+
+  if (/^(?:flowchart|graph)\b/i.test(code)) {
+    code = code
+      .split('\n')
+      .flatMap((line) => {
+        const trimmed = line.trim();
+        if (!trimmed || /^(?:flowchart|graph|subgraph|end|classDef|class|style|linkStyle)\b/i.test(trimmed)) {
+          return [line];
+        }
+        return line
+          .replace(
+            /([\]\)\}])\s+(?=[A-Za-z][A-Za-z0-9_]*(?:\s*(?:\[|\(|\{)[^\n\]\)\}]*[\]\)\}])?\s*(?:-->|---|-\.->|==>|<-->))/g,
+            '$1\n  '
+          )
+          .split('\n');
+      })
+      .join('\n');
+
+    let sgIdx = 1;
+    code = code
+      .split('\n')
+      .map((line) => {
+        const trimmed = line.trim();
+        if (/^subgraph\s+/i.test(trimmed)) {
+          if (/^subgraph\s+[A-Za-z0-9_]+\s*\["[^"]*"\]\s*$/i.test(trimmed)) return line;
+          const indent = line.match(/^\s*/)?.[0] || '';
+          const title = trimmed.replace(/^subgraph\s+/i, '').trim().replace(/^["']|["']$/g, '').replace(/"/g, "'");
+          return `${indent}subgraph SGF${sgIdx++}["${title}"]`;
+        }
+        return line;
+      })
+      .join('\n');
+
+    code = code.replace(/(\b[A-Za-z][A-Za-z0-9_]*)\[([^\]"\n]+)\]/g, (_m, id: string, label: string) => {
+      const safe = label.replace(/"/g, "'").trim();
+      return `${id}["${safe}"]`;
+    });
+    code = code.replace(/(\b[A-Za-z][A-Za-z0-9_]*)\{([^}"\n]+)\}/g, (_m, id: string, label: string) => {
+      const safe = label.replace(/"/g, "'").trim();
+      return `${id}{"${safe}"}`;
+    });
+    code = code.replace(/\|([^|"\n]+)\|/g, (_m, edgeLabel: string) => {
+      const safe = edgeLabel.replace(/"/g, "'").trim();
+      return `|"${safe}"|`;
+    });
+  }
+
+  return code;
+}
+
+/**
+ * Strips potentially dangerous SVG tags/attributes (for defense-in-depth on inline SVGs)
+ * and ensures responsive rendering without collapsing width/height.
+ */
+function prepareSafeResponsiveSvg(rawSvg: string): string {
+  let svg = rawSvg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<object[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+
+  // Ensure root <svg> scales cleanly within its container
+  svg = svg.replace(/<svg([^>]*)>/i, (full, attrs: string) => {
+    let cleanedAttrs = attrs;
+    if (!/xmlns=/i.test(cleanedAttrs)) {
+      cleanedAttrs += ' xmlns="http://www.w3.org/2000/svg"';
+    }
+    // Preserve aspect ratio cleanly
+    if (!/preserveAspectRatio=/i.test(cleanedAttrs)) {
+      cleanedAttrs += ' preserveAspectRatio="xMidYMid meet"';
+    }
+    return `<svg${cleanedAttrs}>`;
+  });
+
+  return svg;
+}
+
+function cleanupMermaidTempNode(id: string) {
+  const orphan = document.getElementById(`d${id}`) || document.getElementById(id);
+  if (orphan && orphan.parentElement === document.body) {
+    orphan.remove();
+  }
 }
 
 function downloadSvgText(svgMarkup: string, title: string) {
@@ -29,7 +181,9 @@ function downloadSvgText(svgMarkup: string, title: string) {
 
 export function TechnicalDiagramCard({ artifact, expanded = false, onExpand }: TechnicalDiagramCardProps) {
   const reactId = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const [renderedSvg, setRenderedSvg] = useState<string>(artifact.diagramFormat === 'svg' ? artifact.code : '');
+  const [renderedSvg, setRenderedSvg] = useState<string>(
+    artifact.diagramFormat === 'svg' ? prepareSafeResponsiveSvg(artifact.code) : ''
+  );
   const [renderError, setRenderError] = useState<string | null>(null);
   const [isRendering, setIsRendering] = useState(artifact.diagramFormat === 'mermaid');
   const [showSource, setShowSource] = useState(false);
@@ -37,7 +191,7 @@ export function TechnicalDiagramCard({ artifact, expanded = false, onExpand }: T
 
   useEffect(() => {
     if (artifact.diagramFormat === 'svg') {
-      setRenderedSvg(artifact.code);
+      setRenderedSvg(prepareSafeResponsiveSvg(artifact.code));
       setRenderError(null);
       setIsRendering(false);
       return;
@@ -48,28 +202,53 @@ export function TechnicalDiagramCard({ artifact, expanded = false, onExpand }: T
     const renderMermaidDiagram = async () => {
       setIsRendering(true);
       setRenderError(null);
+      ensureMermaidInitialized();
 
+      const primaryId = `mmd_${reactId}_${Date.now()}`;
       try {
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: 'strict',
-          theme: 'neutral',
-          fontFamily: 'Plus Jakarta Sans, system-ui, sans-serif',
-          flowchart: { useMaxWidth: true, curve: 'basis' },
-        });
-
-        const uniqueId = `mmd_${reactId}_${Date.now()}`;
-        const { svg } = await mermaid.render(uniqueId, artifact.code);
+        const { svg } = await mermaid.render(primaryId, artifact.code);
         if (!cancelled) {
-          setRenderedSvg(svg);
+          setRenderedSvg(prepareSafeResponsiveSvg(svg));
           setIsRendering(false);
         }
-      } catch (err) {
+        return;
+      } catch {
+        cleanupMermaidTempNode(primaryId);
+      }
+
+      // Automatic repair retry if the initial Mermaid syntax had minor quoting/label issues
+      const retryId = `mmd_fix_${reactId}_${Date.now()}`;
+      try {
+        const repaired = repairMermaidCode(artifact.code);
+        const { svg } = await mermaid.render(retryId, repaired);
         if (!cancelled) {
-          setRenderError(
-            err instanceof Error ? err.message : 'Diagram syntax could not be rendered cleanly.'
-          );
+          setRenderedSvg(prepareSafeResponsiveSvg(svg));
           setIsRendering(false);
+        }
+        return;
+      } catch (err) {
+        cleanupMermaidTempNode(retryId);
+        // Final retry: drop optional classDef/style lines in case a styling directive caused the parse error
+        const strippedId = `mmd_plain_${reactId}_${Date.now()}`;
+        try {
+          const withoutStyles = repairMermaidCode(artifact.code)
+            .split('\n')
+            .filter((l) => !/^\s*(?:classDef|class|style|linkStyle)\s+/i.test(l))
+            .join('\n');
+          const { svg } = await mermaid.render(strippedId, withoutStyles);
+          if (!cancelled) {
+            setRenderedSvg(prepareSafeResponsiveSvg(svg));
+            setIsRendering(false);
+          }
+          return;
+        } catch {
+          cleanupMermaidTempNode(strippedId);
+          if (!cancelled) {
+            setRenderError(
+              err instanceof Error ? err.message : 'Diagram syntax could not be rendered cleanly.'
+            );
+            setIsRendering(false);
+          }
         }
       }
     };
@@ -92,7 +271,7 @@ export function TechnicalDiagramCard({ artifact, expanded = false, onExpand }: T
   };
 
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
+    <div className="my-3 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
       {/* Header Bar */}
       <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
         <div className="min-w-0">
@@ -152,7 +331,7 @@ export function TechnicalDiagramCard({ artifact, expanded = false, onExpand }: T
         </div>
       </div>
 
-      {/* Body Canvas (Always crisp light canvas so technical labels & Mermaid edges stay WCAG-readable in both themes) */}
+      {/* Body Canvas (Crisp light drawing surface so technical diagrams & labels remain WCAG-readable in both light & dark themes) */}
       {showSource ? (
         <div className="bg-slate-950 p-3.5 text-slate-100">
           <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
@@ -187,12 +366,15 @@ export function TechnicalDiagramCard({ artifact, expanded = false, onExpand }: T
         </div>
       ) : (
         <div
-          className={`flex w-full items-center justify-center overflow-x-auto bg-slate-50 p-4 ${
-            expanded ? 'min-h-[460px]' : 'max-h-[460px]'
+          data-visual-diagram="true"
+          className={`flex w-full items-center justify-center overflow-x-auto bg-white p-4 sm:p-5 ${
+            expanded ? 'min-h-[480px]' : 'min-h-[200px]'
           }`}
         >
           <div
-            className="w-full [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-h-[420px] [&>svg]:max-w-full"
+            className={`flex w-full items-center justify-center [&>svg]:mx-auto [&>svg]:block [&>svg]:h-auto [&>svg]:max-w-full ${
+              expanded ? '[&>svg]:max-h-[76vh]' : '[&>svg]:max-h-[480px]'
+            }`}
             dangerouslySetInnerHTML={{ __html: renderedSvg }}
           />
         </div>
